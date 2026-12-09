@@ -6,7 +6,7 @@ import re
 from datetime import timedelta
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Kind = Literal["fact", "preference", "episode", "procedure", "plan", "warning"]
 Retention = Literal["durable", "ephemeral"]
@@ -79,6 +79,27 @@ class MemorizeItem(BaseModel):
         return stripped or None
 
 
+class Patch(BaseModel):
+    """A policy `modify` verdict's adjustments."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    importance: float | None = Field(default=None, ge=0.0, le=1.0)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    summary: str | None = None
+    kind: Kind | None = None
+    trust: Trust | None = None
+    tags: list[str] | None = None
+
+    @field_validator("summary")
+    @classmethod
+    def _strip_summary(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
 class MemoryCard(BaseModel):
     uid: str
     namespace: str
@@ -115,7 +136,58 @@ class WriteResult(BaseModel):
     decision: Literal["allow", "deny", "modify"] = "allow"
     reason: str | None = None
     degraded: bool = False
+    applied_patch: Patch | None = None
     warnings: list[str] = Field(default_factory=list)
+
+
+class PolicyOutcome(BaseModel):
+    decision: Literal["allow", "deny", "modify"] = "allow"
+    reason: str | None = None
+    patch: Patch | None = None
+    flagged: bool = False
+    injection_matches: list[str] = Field(default_factory=list)
+    deny_matches: list[str] = Field(default_factory=list)
+    degraded: bool = False
+    source: Literal["deterministic", "llm", "cache", "fallback"] = "deterministic"
+    backend: str = "none"
+    model: str | None = None
+    rules_hash: str
+    policy_ver: str
+    warnings: list[str] = Field(default_factory=list)
+
+
+class UpdateResult(BaseModel):
+    updated: bool
+    uid: str
+    decision: Literal["allow", "deny", "modify"] = "allow"
+    reason: str | None = None
+    degraded: bool = False
+    memory: MemoryCard | None = None
+
+
+class AuditItem(BaseModel):
+    uid: str
+    decision: Literal["allow", "deny", "modify"]
+    reason: str | None = None
+    stale: bool = False
+    action: Literal["none", "soft_delete", "update"] = "none"
+    flagged: bool = False
+    degraded: bool = False
+    patch: Patch | None = None
+    applied: bool = False
+
+
+class AuditResult(BaseModel):
+    scope: Scope
+    dry_run: bool
+    examined: int
+    denied: int
+    modified: int
+    stale: int
+    backend: str = "none"
+    model: str | None = None
+    policy_ver: str
+    items: list[AuditItem] = Field(default_factory=list)
 
 
 class BatchWriteResult(BaseModel):
@@ -203,6 +275,11 @@ class StatsResult(BaseModel):
     embed_backend: str
     embed_dim: int | None
     decision_backend: str
+    decision_model: str | None = None
+    policy_ver: str = ""
+    rules_hash: str = ""
+    rules_loaded: bool = False
+    guidelines_inert: bool = False
     pending_embeddings: int
 
 

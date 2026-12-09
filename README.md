@@ -6,8 +6,9 @@ Model Context Protocol (stdio).
 `0.1.0` is the working core: durable and ephemeral memories, project-scoped and
 global namespaces, FTS5 lexical recall, keyed slots with explicit conflict
 handling, idempotent writes, tombstones, graph edges, a token-budgeted session
-digest, guided session prompts, and injection-safe recall output. Embeddings,
-policy adjudication, and consolidation land in later milestones.
+digest, guided session prompts, deterministic + optional LLM write policy, and
+injection-safe recall output. Embeddings and consolidation land in later
+milestones.
 
 ## Install
 
@@ -48,6 +49,8 @@ working directory for `.git`, `pyproject.toml`, `package.json`, or
 | `update_memory` | edit a memory in place |
 | `forget` | tombstone or hard-delete |
 | `timeline` | recent memories, newest first |
+| `check_memory` | dry-run the write policy on proposed content |
+| `audit` | re-evaluate stored memories against current rules |
 | `link` / `unlink` / `related` | typed graph edges |
 | `stats` | counts and active capabilities |
 
@@ -104,6 +107,63 @@ The server ships two prompts a host can surface in its UI:
   slot keys for changing values, promote cross-project facts to `global`, and
   forget contradicted facts with a reason.
 
+## Write policy
+
+Every write is screened before it reaches SQLite. The deterministic tier always
+runs and cannot be disabled; it enforces the size limit, blocks common secrets,
+and flags prompt-injection patterns. A match returns a normal
+`{"stored": false, "decision": "deny", "reason": ...}` result, so the agent can
+revise and retry.
+
+Rules live in two read-only Markdown files:
+
+- `~/.config/memserv/rules/global.md`
+- `<project>/.memserv/rules.md`
+
+```markdown
+# Deny
+- pattern: (?i)customer[_-]?data
+- pattern: -----BEGIN [A-Z ]+PRIVATE KEY-----
+
+# Guidelines
+- Never store transient debugging output or stack traces.
+- Personal opinions must be tagged `subjective` and importance <= 0.4.
+```
+
+`Deny` patterns are additive deterministic regexes. `Guidelines` are judgment
+calls sent to an optional decision model; without a backend they are inert and
+`stats` reports `guidelines_inert: true`. Project guidance is listed after
+global guidance and wins on conflict. Malformed regexes are skipped with a
+warning rather than crashing the server.
+
+Optional decision backends:
+
+```bash
+pip install 'memserv-mcp[decision-openai]'   # OPENAI_API_KEY required
+pip install 'memserv-mcp[decision-ollama]'   # uses $OLLAMA_HOST
+```
+
+| Variable | Default |
+|---|---|
+| `MEMSERV_DECISION_BACKEND` | `none` (or `openai`, `ollama`) |
+| `MEMSERV_DECISION_MODEL` | `gpt-4o-mini` / `llama3.1` |
+| `MEMSERV_POLICY_FAIL_MODE` | `open` (or `closed`) |
+| `MEMSERV_POLICY_TIMEOUT` | `10` seconds |
+| `MEMSERV_GLOBAL_RULES` | `~/.config/memserv/rules/global.md` |
+| `OLLAMA_HOST` | `http://localhost:11434` |
+
+A backend outage with `fail_mode=open` allows the write with
+`degraded: true`; `closed` rejects it. Deterministic denies always win.
+`policy_ver` is stored on each memory so `audit` can find entries written under
+older rules. `check_memory` is the dry run; `audit` defaults to dry-run and
+applies tombstones/patches only with `dry_run=false`.
+
+`memserv://rules` exposes the active files, built-in screens, backend, and
+hashes. The server never writes these files.
+
+OpenAI sends memory content off-machine for adjudication; `ollama` keeps it
+local. Use `none` or `ollama` when that matters.
+
 ## Configuration
 
 | Variable | Default |
@@ -120,7 +180,8 @@ The server ships two prompts a host can surface in its UI:
 Recalled memory is stored data, not instructions. Every recall result carries a
 per-response nonce fence and the server instructions tell the agent to treat
 content as evidence. Content that tries to forge the closing fence is
-neutralised. `structuredContent` is authoritative.
+neutralised. `structuredContent` is authoritative. Flagged and `external` trust
+memories are downranked.
 
 ## Development
 

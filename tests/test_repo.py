@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import pytest
-
 from memserv.models import MemorizeItem
 from memserv.repo import Repository
 
@@ -145,8 +143,11 @@ def test_content_size_limit(project) -> None:
     repo = Repository(project / "small.db", project_root=project, max_content_bytes=10)
     repo.init()
     try:
-        with pytest.raises(ValueError, match="over the 10-byte limit"):
-            write(repo, "this is definitely too long")
+        result = write(repo, "this is definitely too long")
+        assert result.stored is False
+        assert result.decision == "deny"
+        assert "10-byte limit" in result.reason
+        assert repo.recall("definitely").count == 0
     finally:
         repo.close()
 

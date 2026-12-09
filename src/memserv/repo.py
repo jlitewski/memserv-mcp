@@ -8,6 +8,7 @@ rows can never surface through search.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import sqlite3
 import threading
@@ -22,22 +23,29 @@ from ulid import ULID
 from . import db
 from .config import Settings
 from .models import (
+    AuditItem,
+    AuditResult,
     BatchWriteResult,
     ForgetResult,
     LinkResult,
     MemorizeItem,
     MemoryCard,
     NamespaceStats,
+    Patch,
+    PolicyOutcome,
     PrimeResult,
     RecallResult,
     RelatedResult,
     SlotResult,
     StatsResult,
     TimelineResult,
+    UpdateResult,
     WriteResult,
     clean_tags,
     parse_ttl,
 )
+from .policy import PolicyEngine
+from .render import card_line, estimate_tokens
 from .scope import (
     GLOBAL_KIND,
     GLOBAL_NAME,
@@ -45,7 +53,6 @@ from .scope import (
     project_root_from_env_or_cwd,
 )
 from .search import lexical_search
-from .render import card_line, estimate_tokens
 
 PREVIEW_CHARS = 500
 
@@ -93,7 +100,7 @@ class Repository:
         max_rows_per_ns: int = 0,
         embed_backend: str = "none",
         embed_dim: int | None = None,
-        decision_backend: str = "none",
+        policy: PolicyEngine | None = None,
     ) -> None:
         self.db_path = str(db_path)
         self.project_root, self.project_name = project_root_from_env_or_cwd(
@@ -103,19 +110,25 @@ class Repository:
         self.max_rows_per_ns = max_rows_per_ns
         self.embed_backend = embed_backend
         self.embed_dim = embed_dim
-        self.decision_backend = decision_backend
+        self.policy = (
+            policy
+            if policy is not None
+            else PolicyEngine.deterministic_only(max_content_bytes=max_content_bytes)
+        )
         self._local = threading.local()
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "Repository":
+        project_root, _ = project_root_from_env_or_cwd(settings.project_root)
+        policy = PolicyEngine.from_settings(settings, project_root)
         return cls(
             settings.db_path,
-            project_root=settings.project_root,
+            project_root=project_root,
             max_content_bytes=settings.max_content_bytes,
             max_rows_per_ns=settings.max_rows_per_ns,
             embed_backend=settings.embed_backend,
             embed_dim=settings.embed_dim,
-            decision_backend=settings.decision_backend,
+            policy=policy,
         )
 
     # -- connections -------------------------------------------------------
@@ -314,11 +327,8 @@ class Repository:
     def _validate_content(self, content: str) -> None:
         if not content:
             raise ValueError("content must not be empty")
-        size = len(content.encode("utf-8"))
-        if size > self.max_content_bytes:
-            raise ValueError(
-                f"content is {size} bytes, over the {self.max_content_bytes}-byte limit"
-            )
+        # Size is enforced by the deterministic policy tier so an oversize
+        # write is a normal `stored: false` result rather than a tool error.
 
     @staticmethod
     def _expires_at(item: MemorizeItem, base: datetime) -> str | None:
@@ -332,8 +342,50 @@ class Repository:
     def memorize(self, item: MemorizeItem) -> WriteResult:
         content = normalize_content(item.content)
         self._validate_content(content)
-        with self._write() as conn:
-            return self._memorize_locked(conn, item, content)
+        digest = content_hash(content)
+        name, _, _ = self._ns_identity(item.namespace)
+        conn = self.connection()
+
+        # Replay/dedupe/conflict checks run before policy, as in the design.
+        namespace_id = self._write_scope_id(conn, item.namespace)
+        _, fast = self._existing_outcome(conn, namespace_id, name, item, digest)
+        if fast is not None:
+            return fast
+
+        outcome = self.policy.evaluate(
+            content=content,
+            kind=item.kind,
+            tags=item.tags,
+            auxiliary_text=item.summary,
+        )
+        if outcome.decision == "deny":
+            return WriteResult(
+                stored=False,
+                namespace=name,
+                slot_key=item.slot_key,
+                decision="deny",
+                reason=outcome.reason,
+                degraded=outcome.degraded,
+                warnings=outcome.warnings,
+            )
+
+        item, applied_patch = self._apply_policy(item, outcome)
+        metadata = self._metadata_with_patch(applied_patch)
+
+        with self._write() as write_conn:
+            return self._memorize_locked(
+                write_conn,
+                item,
+                content,
+                flagged=1 if outcome.flagged else 0,
+                policy_ver=outcome.policy_ver,
+                metadata=metadata,
+                decision=outcome.decision,
+                reason=outcome.reason,
+                degraded=outcome.degraded,
+                applied_patch=applied_patch,
+                warnings=outcome.warnings,
+            )
 
     def memorize_many(
         self, items: Sequence[MemorizeItem], *, atomic: bool = False
@@ -349,14 +401,95 @@ class Repository:
                 atomic=False,
             )
 
+        # Policy (which may call a model) runs for every item before the
+        # single write transaction. Replay/dedupe/conflict checks short-circuit
+        # policy, matching the non-atomic write path.
+        prepared: list[
+            tuple[
+                MemorizeItem,
+                str,
+                PolicyOutcome | None,
+                Patch | None,
+                WriteResult | None,
+            ]
+        ] = []
+        read_conn = self.connection()
+        for item in items:
+            content = normalize_content(item.content)
+            self._validate_content(content)
+            name, path, kind = self._ns_identity(item.namespace)
+            namespace_id = self._get_or_create_namespace(
+                read_conn, name, path, kind
+            )
+            _, fast = self._existing_outcome(
+                read_conn, namespace_id, name, item, content_hash(content)
+            )
+            if fast is not None:
+                prepared.append((item, content, None, None, fast))
+                continue
+            outcome = self.policy.evaluate(
+                content=content,
+                kind=item.kind,
+                tags=item.tags,
+                auxiliary_text=item.summary,
+            )
+            patched, applied_patch = self._apply_policy(item, outcome)
+            prepared.append((patched, content, outcome, applied_patch, None))
+
+        if any(
+            outcome is not None and outcome.decision == "deny"
+            for _, _, outcome, _, _ in prepared
+        ):
+            results = []
+            for item, _, outcome, applied_patch, fast in prepared:
+                if fast is not None:
+                    results.append(fast)
+                    continue
+                assert outcome is not None
+                name, _, _ = self._ns_identity(item.namespace)
+                results.append(
+                    WriteResult(
+                        stored=False,
+                        namespace=name,
+                        slot_key=item.slot_key,
+                        decision=outcome.decision,
+                        reason=(
+                            outcome.reason
+                            if outcome.decision == "deny"
+                            else "batch aborted because another item was denied"
+                        ),
+                        degraded=outcome.degraded,
+                        applied_patch=applied_patch,
+                        warnings=outcome.warnings,
+                    )
+                )
+            return BatchWriteResult(
+                items=results, stored_count=0, atomic=True, aborted=True
+            )
+
         try:
             with self._write() as conn:
-                results = [
-                    self._memorize_locked(
-                        conn, item, normalize_content(item.content)
+                results = []
+                for item, content, outcome, applied_patch, fast in prepared:
+                    if fast is not None:
+                        results.append(fast)
+                        continue
+                    assert outcome is not None
+                    results.append(
+                        self._memorize_locked(
+                            conn,
+                            item,
+                            content,
+                            flagged=1 if outcome.flagged else 0,
+                            policy_ver=outcome.policy_ver,
+                            metadata=self._metadata_with_patch(applied_patch),
+                            decision=outcome.decision,
+                            reason=outcome.reason,
+                            degraded=outcome.degraded,
+                            applied_patch=applied_patch,
+                            warnings=outcome.warnings,
+                        )
                     )
-                    for item in items
-                ]
                 if any(not result.stored for result in results):
                     raise _BatchAbort(results)
         except _BatchAbort as abort:
@@ -372,15 +505,14 @@ class Repository:
             atomic=True,
         )
 
-    def _memorize_locked(
-        self, conn: sqlite3.Connection, item: MemorizeItem, content: str
-    ) -> WriteResult:
-        self._validate_content(content)
-        name, _, _ = self._ns_identity(item.namespace)
-        namespace_id = self._write_scope_id(conn, item.namespace)
-        digest = content_hash(content)
-        tags = clean_tags(item.tags)
-
+    def _existing_outcome(
+        self,
+        conn: sqlite3.Connection,
+        namespace_id: int,
+        name: str,
+        item: MemorizeItem,
+        digest: str,
+    ) -> tuple[sqlite3.Row | None, WriteResult | None]:
         if item.idempotency_key:
             row = conn.execute(
                 "SELECT m.*, n.name AS namespace_name FROM memories m "
@@ -389,13 +521,17 @@ class Repository:
                 (namespace_id, item.idempotency_key),
             ).fetchone()
             if row is not None:
-                return WriteResult(
+                return None, WriteResult(
                     stored=row["deleted_at"] is None,
                     uid=row["uid"],
                     namespace=name,
                     slot_key=row["slot_key"],
                     replayed=True,
-                    reason=None if row["deleted_at"] is None else "original memory is deleted",
+                    reason=(
+                        None
+                        if row["deleted_at"] is None
+                        else "original memory is deleted"
+                    ),
                 )
 
         old: sqlite3.Row | None = None
@@ -407,7 +543,7 @@ class Repository:
                 (namespace_id, item.retention, item.slot_key),
             )
             if old is not None and old["content_hash"] == digest:
-                return WriteResult(
+                return old, WriteResult(
                     stored=True,
                     uid=old["uid"],
                     namespace=name,
@@ -423,7 +559,7 @@ class Repository:
                 (namespace_id, item.retention, digest),
             )
             if duplicate is not None:
-                return WriteResult(
+                return None, WriteResult(
                     stored=True,
                     uid=duplicate["uid"],
                     namespace=name,
@@ -433,7 +569,7 @@ class Repository:
 
         if old is not None:
             if item.on_conflict == "error":
-                return WriteResult(
+                return old, WriteResult(
                     stored=False,
                     uid=old["uid"],
                     namespace=name,
@@ -445,7 +581,7 @@ class Repository:
                     ),
                 )
             if item.on_conflict == "ignore":
-                return WriteResult(
+                return old, WriteResult(
                     stored=False,
                     uid=old["uid"],
                     namespace=name,
@@ -454,6 +590,63 @@ class Repository:
                     conflict=self._card(conn, old, content_limit=PREVIEW_CHARS),
                     reason=f"slot_key {item.slot_key!r} already has a live value",
                 )
+        return old, None
+
+    def _apply_policy(
+        self, item: MemorizeItem, outcome: PolicyOutcome
+    ) -> tuple[MemorizeItem, Patch | None]:
+        if outcome.decision != "modify" or outcome.patch is None:
+            return item, None
+        patch = outcome.patch
+        updates: dict[str, object] = {}
+        if patch.kind is not None:
+            updates["kind"] = patch.kind
+        if patch.trust is not None:
+            updates["trust"] = patch.trust
+        if patch.importance is not None:
+            updates["importance"] = patch.importance
+        if patch.confidence is not None:
+            updates["confidence"] = patch.confidence
+        if patch.summary is not None:
+            updates["summary"] = patch.summary
+        if patch.tags:
+            updates["tags"] = clean_tags([*item.tags, *patch.tags])
+        if not updates:
+            return item, patch
+        return item.model_copy(update=updates), patch
+
+    @staticmethod
+    def _metadata_with_patch(patch: Patch | None) -> str:
+        if patch is None:
+            return "{}"
+        return json.dumps({"applied_patch": patch.model_dump(exclude_none=True)})
+
+    def _memorize_locked(
+        self,
+        conn: sqlite3.Connection,
+        item: MemorizeItem,
+        content: str,
+        *,
+        flagged: int = 0,
+        policy_ver: str | None = None,
+        metadata: str = "{}",
+        decision: str = "allow",
+        reason: str | None = None,
+        degraded: bool = False,
+        applied_patch: Patch | None = None,
+        warnings: Sequence[str] | None = None,
+    ) -> WriteResult:
+        self._validate_content(content)
+        name, _, _ = self._ns_identity(item.namespace)
+        namespace_id = self._write_scope_id(conn, item.namespace)
+        digest = content_hash(content)
+        tags = clean_tags(item.tags)
+
+        old, existing = self._existing_outcome(
+            conn, namespace_id, name, item, digest
+        )
+        if existing is not None:
+            return existing
 
         if (
             self.max_rows_per_ns > 0
@@ -487,8 +680,8 @@ class Repository:
             "uid, namespace_id, kind, content, summary, slot_key, retention, "
             "importance, confidence, trust, flagged, content_hash, idempotency_key, "
             "source, source_ref, session_id, metadata, created_at, updated_at, "
-            "expires_at, embedding_state"
-            ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'disabled')",
+            "expires_at, policy_ver, embedding_state"
+            ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'disabled')",
             (
                 uid,
                 namespace_id,
@@ -500,16 +693,17 @@ class Repository:
                 item.importance,
                 item.confidence,
                 item.trust,
-                0,
+                flagged,
                 digest,
                 item.idempotency_key,
                 item.source,
                 item.source_ref,
                 item.session_id,
-                "{}",
+                metadata,
                 timestamp,
                 timestamp,
                 expires_at,
+                policy_ver,
             ),
         )
         memory_id = int(cursor.lastrowid)
@@ -543,6 +737,11 @@ class Repository:
             namespace=name,
             slot_key=item.slot_key,
             superseded=superseded_uid,
+            decision=decision,
+            reason=reason,
+            degraded=degraded,
+            applied_patch=applied_patch,
+            warnings=list(warnings or []),
         )
 
     def _live_count(self, conn: sqlite3.Connection, namespace_id: int) -> int:
@@ -608,8 +807,14 @@ class Repository:
             retention=retention,
             limit=limit,
         )
-        scores = [1.0 / (60 + position) for position in range(len(rows))]
+        scores = []
+        for position, row in enumerate(rows):
+            score = 1.0 / (60 + position)
+            if row["flagged"] or row["trust"] == "external":
+                score *= 0.8
+            scores.append(score)
         cards = self._cards(conn, rows, content_limit=max_chars, scores=scores)
+        cards.sort(key=lambda card: card.score or 0.0, reverse=True)
         truncated = any(
             len(row["content"]) > max_chars for row in rows
         )
@@ -1013,26 +1218,76 @@ class Repository:
         importance: float | None = None,
         confidence: float | None = None,
         tags: list[str] | None = None,
-    ) -> MemoryCard:
+    ) -> UpdateResult:
         if importance is not None and not 0.0 <= importance <= 1.0:
             raise ValueError("importance must be between 0 and 1")
         if confidence is not None and not 0.0 <= confidence <= 1.0:
             raise ValueError("confidence must be between 0 and 1")
-        with self._write() as conn:
-            row = self._fetch_uid(conn, uid)
+
+        conn = self.connection()
+        pre = self._fetch_uid(conn, uid)
+        if pre is None or pre["deleted_at"] is not None:
+            raise KeyError(f"no live memory with uid {uid!r}")
+
+        new_content: str | None = None
+        new_kind: str | None = None
+        new_trust: str | None = None
+        outcome: PolicyOutcome | None = None
+        patch: Patch | None = None
+
+        if content is not None or summary is not None:
+            if content is not None:
+                new_content = normalize_content(content)
+                self._validate_content(new_content)
+            screening_content = (
+                new_content if new_content is not None else pre["content"]
+            )
+            existing_tags = self._tags_for(conn, [int(pre["id"])]).get(
+                int(pre["id"]), []
+            )
+            outcome = self.policy.evaluate(
+                content=screening_content,
+                kind=pre["kind"],
+                tags=existing_tags,
+                auxiliary_text=summary if summary is not None else pre["summary"],
+            )
+            if outcome.decision == "deny":
+                return UpdateResult(
+                    updated=False,
+                    uid=uid,
+                    decision="deny",
+                    reason=outcome.reason,
+                    degraded=outcome.degraded,
+                )
+            if outcome.decision == "modify" and outcome.patch is not None:
+                patch = outcome.patch
+                if patch.summary is not None:
+                    summary = patch.summary
+                if patch.importance is not None:
+                    importance = patch.importance
+                if patch.confidence is not None:
+                    confidence = patch.confidence
+                if patch.kind is not None:
+                    new_kind = patch.kind
+                if patch.trust is not None:
+                    new_trust = patch.trust
+                if patch.tags:
+                    tags = clean_tags(
+                        [*(tags if tags is not None else existing_tags), *patch.tags]
+                    )
+
+        with self._write() as write_conn:
+            row = self._fetch_uid(write_conn, uid)
             if row is None or row["deleted_at"] is not None:
                 raise KeyError(f"no live memory with uid {uid!r}")
 
             assignments: list[str] = []
             params: list[object] = []
-            new_content = None
-            if content is not None:
-                new_content = normalize_content(content)
-                self._validate_content(new_content)
+            if new_content is not None:
                 digest = content_hash(new_content)
                 if digest != row["content_hash"]:
                     duplicate = self._live_row(
-                        conn,
+                        write_conn,
                         "m.namespace_id = ? AND m.retention = ? AND m.content_hash = ? "
                         "AND m.deleted_at IS NULL AND m.id != ?",
                         (
@@ -1058,35 +1313,221 @@ class Repository:
             if confidence is not None:
                 assignments.append("confidence = ?")
                 params.append(confidence)
+            if new_kind is not None:
+                assignments.append("kind = ?")
+                params.append(new_kind)
+            if new_trust is not None:
+                assignments.append("trust = ?")
+                params.append(new_trust)
+            if outcome is not None:
+                assignments.append("policy_ver = ?")
+                params.append(outcome.policy_ver)
+                assignments.append("flagged = ?")
+                params.append(1 if outcome.flagged else 0)
+                if patch is not None:
+                    try:
+                        metadata = json.loads(row["metadata"] or "{}")
+                    except json.JSONDecodeError:
+                        metadata = {}
+                    metadata["applied_patch"] = patch.model_dump(exclude_none=True)
+                    assignments.append("metadata = ?")
+                    params.append(json.dumps(metadata))
 
             timestamp = now_iso()
             assignments.append("updated_at = ?")
             params.append(timestamp)
             params.append(int(row["id"]))
-            conn.execute(
+            write_conn.execute(
                 f"UPDATE memories SET {', '.join(assignments)} WHERE id = ?", params
             )
 
             if tags is not None:
-                self._set_tags(conn, int(row["id"]), clean_tags(tags))
+                self._set_tags(write_conn, int(row["id"]), clean_tags(tags))
 
             if new_content is not None or summary is not None:
                 final_content = (
                     new_content if new_content is not None else row["content"]
                 )
                 final_summary = summary if summary is not None else row["summary"]
-                conn.execute(
+                write_conn.execute(
                     "DELETE FROM memories_fts WHERE rowid = ?", (int(row["id"]),)
                 )
-                conn.execute(
+                write_conn.execute(
                     "INSERT INTO memories_fts(rowid, uid, content, summary) "
                     "VALUES(?,?,?,?)",
                     (int(row["id"]), row["uid"], final_content, final_summary),
                 )
 
-            updated = self._fetch_uid(conn, uid)
+            updated = self._fetch_uid(write_conn, uid)
             assert updated is not None
-            return self._card(conn, updated)
+            return UpdateResult(
+                updated=True,
+                uid=uid,
+                decision=outcome.decision if outcome is not None else "allow",
+                reason=outcome.reason if outcome is not None else None,
+                degraded=outcome.degraded if outcome is not None else False,
+                memory=self._card(write_conn, updated),
+            )
+
+    def check_memory(self, item: MemorizeItem) -> PolicyOutcome:
+        """Dry-run the policy without touching storage."""
+        content = normalize_content(item.content)
+        self._validate_content(content)
+        return self.policy.evaluate(
+            content=content,
+            kind=item.kind,
+            tags=item.tags,
+            auxiliary_text=item.summary,
+        )
+
+    def audit(
+        self, *, scope: str = "all", limit: int = 50, dry_run: bool = True
+    ) -> AuditResult:
+        if limit < 1 or limit > 200:
+            raise ValueError("audit limit must be between 1 and 200")
+
+        conn = self.connection()
+        namespace_ids = self._read_scope_ids(conn, scope)
+        current_ver = self.policy.policy_ver()
+        if not namespace_ids:
+            return AuditResult(
+                scope=scope,
+                dry_run=dry_run,
+                examined=0,
+                denied=0,
+                modified=0,
+                stale=0,
+                backend=self.policy.backend,
+                model=self.policy.model,
+                policy_ver=current_ver,
+            )
+
+        placeholders = ",".join("?" for _ in namespace_ids)
+        rows = list(
+            conn.execute(
+                "SELECT m.*, n.name AS namespace_name FROM memories m "
+                "JOIN namespaces n ON n.id = m.namespace_id "
+                f"WHERE m.deleted_at IS NULL AND m.namespace_id IN ({placeholders}) "
+                "ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+                [*namespace_ids, limit],
+            )
+        )
+
+        items: list[AuditItem] = []
+        plans: list[tuple[sqlite3.Row, PolicyOutcome, str, AuditItem]] = []
+        for row in rows:
+            tags = self._tags_for(conn, [int(row["id"])]).get(int(row["id"]), [])
+            outcome = self.policy.evaluate(
+                content=row["content"],
+                kind=row["kind"],
+                tags=tags,
+                auxiliary_text=row["summary"],
+            )
+            stale = row["policy_ver"] != outcome.policy_ver
+            if outcome.decision == "deny":
+                action = "soft_delete"
+            elif outcome.decision == "modify":
+                action = "update"
+            elif stale or bool(row["flagged"]) != outcome.flagged:
+                action = "update"
+            else:
+                action = "none"
+
+            audit_item = AuditItem(
+                uid=row["uid"],
+                decision=outcome.decision,
+                reason=outcome.reason,
+                stale=stale,
+                action=action,
+                flagged=outcome.flagged,
+                degraded=outcome.degraded,
+                patch=outcome.patch,
+            )
+            items.append(audit_item)
+            plans.append((row, outcome, action, audit_item))
+
+        if not dry_run:
+            with self._write() as write_conn:
+                for row, outcome, action, audit_item in plans:
+                    if action == "none":
+                        continue
+                    fresh = self._fetch_uid(write_conn, row["uid"])
+                    if fresh is None or fresh["deleted_at"] is not None:
+                        continue
+                    if action == "soft_delete":
+                        self._delete_rows(
+                            write_conn,
+                            [fresh],
+                            hard=False,
+                            reason="policy_audit_deny",
+                        )
+                    else:
+                        self._apply_audit_update(write_conn, fresh, outcome)
+                    audit_item.applied = True
+
+        return AuditResult(
+            scope=scope,
+            dry_run=dry_run,
+            examined=len(rows),
+            denied=sum(1 for item in items if item.action == "soft_delete"),
+            modified=sum(1 for item in items if item.action == "update"),
+            stale=sum(1 for item in items if item.stale),
+            backend=self.policy.backend,
+            model=self.policy.model,
+            policy_ver=current_ver,
+            items=items,
+        )
+
+    def _apply_audit_update(
+        self, conn: sqlite3.Connection, row: sqlite3.Row, outcome: PolicyOutcome
+    ) -> None:
+        memory_id = int(row["id"])
+        assignments = ["policy_ver = ?", "updated_at = ?"]
+        params: list[object] = [outcome.policy_ver, now_iso()]
+        assignments.append("flagged = ?")
+        params.append(1 if outcome.flagged else 0)
+
+        patch = outcome.patch if outcome.decision == "modify" else None
+        final_summary = row["summary"]
+        if patch is not None:
+            if patch.kind is not None:
+                assignments.append("kind = ?")
+                params.append(patch.kind)
+            if patch.trust is not None:
+                assignments.append("trust = ?")
+                params.append(patch.trust)
+            if patch.importance is not None:
+                assignments.append("importance = ?")
+                params.append(patch.importance)
+            if patch.confidence is not None:
+                assignments.append("confidence = ?")
+                params.append(patch.confidence)
+            if patch.summary is not None:
+                assignments.append("summary = ?")
+                params.append(patch.summary)
+                final_summary = patch.summary
+            if patch.tags:
+                existing = self._tags_for(conn, [memory_id]).get(memory_id, [])
+                self._set_tags(conn, memory_id, clean_tags([*existing, *patch.tags]))
+            try:
+                metadata = json.loads(row["metadata"] or "{}")
+            except json.JSONDecodeError:
+                metadata = {}
+            metadata["applied_patch"] = patch.model_dump(exclude_none=True)
+            assignments.append("metadata = ?")
+            params.append(json.dumps(metadata))
+
+        params.append(memory_id)
+        conn.execute(
+            f"UPDATE memories SET {', '.join(assignments)} WHERE id = ?", params
+        )
+        if patch is not None and patch.summary is not None:
+            conn.execute("DELETE FROM memories_fts WHERE rowid = ?", (memory_id,))
+            conn.execute(
+                "INSERT INTO memories_fts(rowid, uid, content, summary) "
+                "VALUES(?,?,?,?)",
+                (memory_id, row["uid"], row["content"], final_summary),
+            )
 
     def forget_uid(
         self, uid: str, *, hard: bool = False, reason: str | None = None
@@ -1323,6 +1764,7 @@ class Repository:
 
         from . import __version__
 
+        ruleset = self.policy.ruleset()
         return StatsResult(
             version=__version__,
             schema_version=version,
@@ -1336,6 +1778,11 @@ class Repository:
             kinds=kinds,
             embed_backend=self.embed_backend,
             embed_dim=self.embed_dim,
-            decision_backend=self.decision_backend,
+            decision_backend=self.policy.backend,
+            decision_model=self.policy.model,
+            policy_ver=self.policy.policy_ver(),
+            rules_hash=ruleset.hash,
+            rules_loaded=ruleset.loaded,
+            guidelines_inert=self.policy.guidelines_inert,
             pending_embeddings=pending,
         )
