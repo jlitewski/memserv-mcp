@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `recall(match="all")` requires every query term instead of the default OR of
+  terms, including the CJK fallback and hybrid/vector candidates.
+- `recall` and `timeline` accept `offset` and report `total`, `has_more`, and
+  `next_offset`; lexical totals are exact and fused rankings are tie-broken.
+- `recall(as_of=<iso8601>)` reconstructs lexical visibility at a past instant,
+  including rows tombstoned later.
+- `feedback(uid, query, useful)` records recall feedback (schema v2) and applies
+  a saturating ±8% ranking boost; archives carry the feedback log.
+- `prime` conventions now mean durable project agreements rather than any
+  slotted row.
+
+### Fixed
+- `timeline(since=...)` validates ISO 8601 input instead of silently returning
+  an empty timeline for a malformed date.
+- A `prime` budget that cannot fit even the cheapest card now names the minimum
+  cost instead of returning an empty digest.
+- Tool argument errors are one line with the offending field; `related` and the
+  memory resource no longer leak `KeyError` quoting or omit the URI.
+- Local/OpenAI embeddings start without a blocking model probe when the model
+  declares its dimension; custom unknown-dimension models still probe.
+- Fused pagination no longer advertises an empty next page when a result set
+  ends exactly on a page boundary.
+
 ## 0.1.0
 
 The first working core, built milestone by milestone.
