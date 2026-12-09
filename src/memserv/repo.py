@@ -1062,6 +1062,10 @@ class Repository:
         reason: str | None = None
         result_mode: str = "lexical"
         fetch_limit = offset + limit
+        # Ask for one extra row so vector/fused paging can report has_more
+        # without claiming an empty next page when the result set ends exactly
+        # on a page boundary.
+        search_limit = fetch_limit + 1
 
         if as_of_value is not None:
             if mode != "lexical":
@@ -1075,7 +1079,7 @@ class Repository:
                 kinds=kinds,
                 tags=clean_tag_list,
                 retention=retention,
-                limit=fetch_limit,
+                limit=search_limit,
                 match=match,
             )
         elif mode != "vector":
@@ -1087,7 +1091,7 @@ class Repository:
                 kinds=kinds,
                 tags=clean_tag_list,
                 retention=retention,
-                limit=fetch_limit,
+                limit=search_limit,
                 match=match,
             )
 
@@ -1113,7 +1117,7 @@ class Repository:
                         kinds=kinds,
                         tags=clean_tag_list,
                         retention=retention,
-                        limit=fetch_limit,
+                        limit=search_limit,
                     )
                 except (sqlite3.Error, vector.VectorError) as exc:
                     if mode == "vector":
@@ -1187,7 +1191,6 @@ class Repository:
                 at=as_of_value,
             )
             used_rows = page_rows
-            fetched = len(lexical_rows)
         else:
             fused = rrf_fuse(lexical_rows, vector_rows)
             boosts = self._feedback_boosts(
@@ -1204,7 +1207,6 @@ class Repository:
             cards = self._cards(
                 conn, used_rows, content_limit=max_chars, scores=scores
             )
-            fetched = len(fused)
 
         truncated = any(len(row["content"]) > max_chars for row in used_rows)
         if used_rows:
@@ -1213,9 +1215,7 @@ class Repository:
         if total is not None:
             has_more = offset + len(cards) < total
         else:
-            # Vector/fused results do not have a cheap exact total; a full
-            # fetched window means another page may exist.
-            has_more = fetched >= fetch_limit and bool(cards)
+            has_more = len(fused) > offset + len(cards)
         next_offset = offset + len(cards) if has_more else None
 
         return RecallResult(

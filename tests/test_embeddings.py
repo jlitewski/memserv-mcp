@@ -219,6 +219,28 @@ def test_hybrid_match_all_filters_partial_vector_hits(
         repo.close()
 
 
+def test_hybrid_pagination_reports_more_exactly(
+    tmp_path: Path, project: Path
+) -> None:
+    repo = make_repo(tmp_path, project, FakeEmbeddingProvider())
+    try:
+        for number in range(3):
+            write(repo, f"deployment ship note {number}")
+        assert repo.embedding.flush(5)
+
+        first = repo.recall("deployment", mode="hybrid", limit=2)
+        assert first.total is None
+        assert first.has_more is True
+        assert first.next_offset == 2
+
+        second = repo.recall("deployment", mode="hybrid", limit=2, offset=2)
+        assert second.count == 1
+        assert second.has_more is False
+        assert second.next_offset is None
+    finally:
+        repo.close()
+
+
 def test_failure_degrades_to_lexical(tmp_path: Path, project: Path) -> None:
     repo = make_repo(tmp_path, project, FakeEmbeddingProvider(fail=True))
     try:
