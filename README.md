@@ -13,7 +13,22 @@ consolidation with dry-run diffs, and injection-safe recall output.
 ## Install
 
 ```bash
-pip install -e .
+pip install memserv-mcp
+```
+
+Optional extras:
+
+```bash
+pip install 'memserv-mcp[embeddings-local]'    # fastembed + sqlite-vec
+pip install 'memserv-mcp[embeddings-openai]'   # openai + sqlite-vec
+pip install 'memserv-mcp[decision-ollama]'     # local guideline adjudication
+```
+
+For development from a checkout:
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -e '.[dev]'
 ```
 
 Python 3.11+ is required. The base install is offline-only: no network calls,
@@ -313,7 +328,9 @@ pip install dist/*.whl
 ```
 
 The distribution is stdio-only. No HTTP transport, auth layer, or container
-packaging is included.
+packaging is included. Releases are published from tags by GitHub Actions; see
+[`docs/releasing.md`](docs/releasing.md) for the trusted-publisher setup and
+release checklist.
 
 ## Development
 
