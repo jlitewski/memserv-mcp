@@ -1,0 +1,83 @@
+"""Configuration loading.
+
+Precedence: CLI overrides > environment > defaults.  v0.1.0 reads the
+environment; model/embedding backends are configured but inert until their
+milestones land.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULT_DB = "~/.local/share/memserv/memory.db"
+DEFAULT_GLOBAL_RULES = "~/.config/memserv/rules/global.md"
+DEFAULT_MODEL_DIR = "~/.cache/memserv/models"
+
+
+def _env(environ: dict[str, str], key: str, default: str) -> str:
+    value = environ.get(key, default)
+    return value if value != "" else default
+
+
+def _env_int(environ: dict[str, str], key: str, default: int) -> int:
+    raw = environ.get(key)
+    if raw is None or raw == "":
+        return default
+    return int(raw)
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    db_path: Path = Path(DEFAULT_DB).expanduser()
+    project_root: Path | None = None
+    embed_backend: str = "none"
+    embed_model: str = ""
+    embed_dim: int | None = None
+    embed_ephemeral: bool = False
+    embed_backfill: int = 200
+    model_dir: Path = Path(DEFAULT_MODEL_DIR).expanduser()
+    decision_backend: str = "none"
+    decision_model: str = ""
+    global_rules: Path = Path(DEFAULT_GLOBAL_RULES).expanduser()
+    policy_fail_mode: str = "open"
+    policy_timeout: float = 10.0
+    ollama_host: str = "http://localhost:11434"
+    max_content_bytes: int = 65536
+    max_rows_per_ns: int = 0
+    openai_api_key: str | None = field(default=None, repr=False)
+
+
+def load_settings(environ: dict[str, str] | None = None) -> Settings:
+    env = dict(os.environ) if environ is None else environ
+
+    project_root_raw = env.get("MEMSERV_PROJECT_ROOT", "")
+    project_root = (
+        Path(project_root_raw).expanduser().resolve() if project_root_raw else None
+    )
+
+    embed_dim_raw = env.get("MEMSERV_EMBED_DIM", "")
+    embed_dim = int(embed_dim_raw) if embed_dim_raw else None
+
+    return Settings(
+        db_path=Path(_env(env, "MEMSERV_DB", DEFAULT_DB)).expanduser(),
+        project_root=project_root,
+        embed_backend=_env(env, "MEMSERV_EMBED_BACKEND", "none").lower(),
+        embed_model=env.get("MEMSERV_EMBED_MODEL", ""),
+        embed_dim=embed_dim,
+        embed_ephemeral=_env(env, "MEMSERV_EMBED_EPHEMERAL", "0") not in ("0", "", "false"),
+        embed_backfill=_env_int(env, "MEMSERV_EMBED_BACKFILL", 200),
+        model_dir=Path(_env(env, "MEMSERV_MODEL_DIR", DEFAULT_MODEL_DIR)).expanduser(),
+        decision_backend=_env(env, "MEMSERV_DECISION_BACKEND", "none").lower(),
+        decision_model=env.get("MEMSERV_DECISION_MODEL", ""),
+        global_rules=Path(
+            _env(env, "MEMSERV_GLOBAL_RULES", DEFAULT_GLOBAL_RULES)
+        ).expanduser(),
+        policy_fail_mode=_env(env, "MEMSERV_POLICY_FAIL_MODE", "open").lower(),
+        policy_timeout=float(env.get("MEMSERV_POLICY_TIMEOUT", "10") or 10),
+        ollama_host=_env(env, "OLLAMA_HOST", "http://localhost:11434"),
+        max_content_bytes=_env_int(env, "MEMSERV_MAX_CONTENT_BYTES", 65536),
+        max_rows_per_ns=_env_int(env, "MEMSERV_MAX_ROWS_PER_NS", 0),
+        openai_api_key=env.get("OPENAI_API_KEY") or None,
+    )

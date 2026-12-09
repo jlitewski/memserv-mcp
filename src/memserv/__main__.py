@@ -1,0 +1,63 @@
+"""CLI entry point. ``memserv`` with no command serves over stdio."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+from .config import load_settings
+from .repo import Repository
+from .server import build_server
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="memserv", description="Agentic memory MCP server backed by SQLite"
+    )
+    parser.add_argument("--db", type=Path, help="override MEMSERV_DB")
+    parser.add_argument(
+        "--project-root", type=Path, help="override MEMSERV_PROJECT_ROOT"
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("serve", help="serve MCP over stdio (default)")
+    sub.add_parser("stats", help="print a JSON capability/count summary")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    settings = load_settings()
+    if args.db is not None or args.project_root is not None:
+        settings = replace(
+            settings,
+            db_path=args.db or settings.db_path,
+            project_root=(
+                args.project_root.expanduser().resolve()
+                if args.project_root is not None
+                else settings.project_root
+            ),
+        )
+
+    repo = Repository.from_settings(settings)
+    repo.init()
+
+    if args.command == "stats":
+        print(json.dumps(repo.stats().model_dump(mode="json"), indent=2))
+        return 0
+
+    server = build_server(repo)
+    try:
+        server.run()
+    except KeyboardInterrupt:  # pragma: no cover
+        return 130
+    finally:
+        repo.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

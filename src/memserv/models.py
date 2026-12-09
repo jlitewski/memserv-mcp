@@ -1,0 +1,210 @@
+"""Pydantic contracts for tool inputs and outputs."""
+
+from __future__ import annotations
+
+import re
+from datetime import timedelta
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+Kind = Literal["fact", "preference", "episode", "procedure", "plan", "warning"]
+Retention = Literal["durable", "ephemeral"]
+RetentionFilter = Literal["durable", "ephemeral", "any"]
+Trust = Literal["user", "agent", "external"]
+Scope = Literal["project", "global", "all"]
+NamespaceSelector = Literal["project", "global"]
+RecallMode = Literal["auto", "lexical", "hybrid", "vector"]
+OnConflict = Literal["error", "ignore", "replace"]
+
+_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhdw]?)\s*$", re.IGNORECASE)
+_UNIT_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+def parse_ttl(value: str | int | float | None) -> timedelta | None:
+    """Parse ``"90m"``, ``"2h"``, ``"1d"`` or a number of seconds."""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+        if seconds <= 0:
+            raise ValueError("ttl must be positive")
+        return timedelta(seconds=seconds)
+    match = _DURATION_RE.match(value)
+    if not match:
+        raise ValueError(
+            f"invalid ttl {value!r}; use a number of seconds or a duration like '30m', '2h', '1d'"
+        )
+    amount, unit = match.groups()
+    seconds = float(amount) * _UNIT_SECONDS[unit.lower()]
+    if seconds <= 0:
+        raise ValueError("ttl must be positive")
+    return timedelta(seconds=seconds)
+
+
+class MemorizeItem(BaseModel):
+    """One item in a batch write."""
+
+    content: str = Field(min_length=1)
+    kind: Kind = "fact"
+    summary: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    importance: float = Field(default=0.5, ge=0.0, le=1.0)
+    confidence: float = Field(default=0.8, ge=0.0, le=1.0)
+    ttl: str | int | None = None
+    retention: Retention = "durable"
+    namespace: NamespaceSelector = "project"
+    slot_key: str | None = None
+    on_conflict: OnConflict = "error"
+    idempotency_key: str | None = None
+    trust: Trust = "agent"
+    source: str | None = None
+    source_ref: str | None = None
+    session_id: str | None = None
+    force: bool = False
+
+    @field_validator(
+        "summary",
+        "slot_key",
+        "idempotency_key",
+        "source",
+        "source_ref",
+        "session_id",
+    )
+    @classmethod
+    def _strip_optional(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
+class MemoryCard(BaseModel):
+    uid: str
+    namespace: str
+    kind: Kind
+    content: str
+    summary: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    importance: float
+    confidence: float
+    trust: Trust
+    flagged: bool = False
+    retention: Retention
+    slot_key: str | None = None
+    source: str | None = None
+    source_ref: str | None = None
+    created_at: str
+    updated_at: str
+    expires_at: str | None = None
+    deleted: bool = False
+    delete_reason: str | None = None
+    score: float | None = None
+
+
+class WriteResult(BaseModel):
+    stored: bool
+    uid: str | None = None
+    namespace: str | None = None
+    slot_key: str | None = None
+    replayed: bool = False
+    deduplicated: bool = False
+    superseded: str | None = None
+    ignored: bool = False
+    conflict: MemoryCard | None = None
+    decision: Literal["allow", "deny", "modify"] = "allow"
+    reason: str | None = None
+    degraded: bool = False
+    warnings: list[str] = Field(default_factory=list)
+
+
+class BatchWriteResult(BaseModel):
+    items: list[WriteResult]
+    stored_count: int
+    atomic: bool = False
+    aborted: bool = False
+
+
+class RecallResult(BaseModel):
+    query: str
+    memories: list[MemoryCard]
+    count: int
+    mode: Literal["lexical", "hybrid", "vector"] = "lexical"
+    degraded: bool = False
+    reason: str | None = None
+    truncated: bool = False
+
+
+class TimelineResult(BaseModel):
+    memories: list[MemoryCard]
+    count: int
+
+
+class SlotResult(BaseModel):
+    slot_key: str
+    memories: list[MemoryCard]
+    count: int
+
+
+class ForgetResult(BaseModel):
+    forgotten: list[str]
+    count: int
+    hard: bool = False
+
+
+class LinkResult(BaseModel):
+    linked: bool
+    from_uid: str
+    to_uid: str
+    relation: str
+
+
+class RelatedResult(BaseModel):
+    uid: str
+    memories: list[MemoryCard]
+    count: int
+
+
+class NamespaceStats(BaseModel):
+    name: str
+    path: str | None
+    kind: str
+    live: int
+    tombstoned: int
+
+
+class StatsResult(BaseModel):
+    version: str
+    schema_version: int
+    db_path: str
+    project_root: str | None
+    project_namespace: str | None
+    namespaces: list[NamespaceStats]
+    live: int
+    tombstoned: int
+    ephemeral_live: int
+    kinds: dict[str, int]
+    embed_backend: str
+    embed_dim: int | None
+    decision_backend: str
+    pending_embeddings: int
+
+
+class MemoryCardList(BaseModel):
+    memories: list[MemoryCard]
+    count: int
+
+
+def clamp_importance(value: float) -> float:
+    return max(0.0, min(1.0, value))
+
+
+def clean_tags(tags: list[str] | None) -> list[str]:
+    if not tags:
+        return []
+    seen: dict[str, None] = {}
+    for tag in tags:
+        name = tag.strip().lower()
+        if name and name not in seen:
+            seen[name] = None
+    return list(seen)
