@@ -271,12 +271,14 @@ class SystemOneProvider:
             probability = float(probabilities.get(choice, 0.0))
         except (TypeError, ValueError):
             probability = 0.0
+        return choice, probability
+
+    def _require_confidence(self, choice: str, probability: float) -> None:
         if probability < self.min_confidence:
             raise PolicyDecisionError(
                 f"systemone low confidence {choice} p={probability:.3f} "
                 f"< {self.min_confidence:.2f}"
             )
-        return choice, probability
 
     @staticmethod
     def _verdict(choice: str, probability: float, detail: str = "") -> str:
@@ -289,6 +291,7 @@ class SystemOneProvider:
         state_tokens = self._estimate_tokens(system) + self._estimate_tokens(user)
         if state_tokens + 20 <= self.max_state_tokens:
             choice, probability = self._ask(system, user)
+            self._require_confidence(choice, probability)
             return self._verdict(choice, probability)
 
         start_marker = "<memory_content>"
@@ -333,14 +336,25 @@ class SystemOneProvider:
             chunks = [content]
 
         allow_probabilities: list[float] = []
+        uncertain: tuple[str, float] | None = None
         for index, chunk in enumerate(chunks, start=1):
             choice, probability = self._ask(system, prefix + chunk + suffix)
-            if choice == "deny":
+            if choice == "deny" and probability >= self.min_confidence:
                 return self._verdict(
                     "deny", probability, f"(chunk {index}/{len(chunks)})"
                 )
+            if probability < self.min_confidence:
+                if uncertain is None or probability < uncertain[1]:
+                    uncertain = (choice, probability)
+                continue
             allow_probabilities.append(probability)
 
+        if uncertain is not None:
+            self._require_confidence(*uncertain)
+        if not allow_probabilities:
+            raise PolicyDecisionError(
+                "systemone produced no confident decision for any chunk"
+            )
         return self._verdict(
             "allow",
             min(allow_probabilities),

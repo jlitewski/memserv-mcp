@@ -577,3 +577,23 @@ def test_openai_decision_provider_allows_keyless_custom_endpoint(
 
     with pytest.raises(PolicyConfigError, match="official OpenAI"):
         OpenAIProvider(model="m", api_key=None)
+
+
+def test_systemone_confident_deny_wins_over_earlier_uncertainty() -> None:
+    client = ChunkClient(
+        [allow_answer(0.52), deny_answer(0.95)]
+    )
+    provider = SystemOneProvider(
+        model="m",
+        client=client,
+        max_state_tokens=400,
+        min_confidence=0.55,
+    )
+    raw = provider.complete(
+        "Guidelines: store durable facts.",
+        "kind: fact\n<memory_content>" + ("durable fact " * 200) + "</memory_content>",
+    )
+
+    verdict = json.loads(raw)
+    assert verdict["decision"] == "deny"
+    assert "chunk 2" in verdict["reason"]
