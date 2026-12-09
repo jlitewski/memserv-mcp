@@ -59,6 +59,7 @@ jobs:
 
   publish:
     needs: verify
+    if: github.event.release.prerelease == false
     runs-on: ubuntu-latest
     environment:
       name: pypi

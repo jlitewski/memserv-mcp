@@ -61,4 +61,5 @@ configure both.
 2. `publish` downloads `dist/` and uploads to PyPI with trusted publishing.
 
 The publish job only runs if `verify` passes, so a red suite or a mismatched
-tag cannot reach PyPI.
+tag cannot reach PyPI. Marking a GitHub release as a prerelease skips the
+publish job while still running the verification.
