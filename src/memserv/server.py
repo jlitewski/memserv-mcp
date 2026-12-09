@@ -333,6 +333,7 @@ def build_server(repo: Repository) -> MCPServer:
         tags: list[str] | None = None,
         retention: RetentionFilter = "durable",
         limit: int = 10,
+        offset: Annotated[int, Field(ge=0)] = 0,
         max_chars: int = PREVIEW_CHARS,
     ) -> CallToolResult:
         """Search stored memories by text.
@@ -352,6 +353,7 @@ def build_server(repo: Repository) -> MCPServer:
                 tags=tags,
                 retention=retention,
                 limit=limit,
+                offset=offset,
                 max_chars=max_chars,
             )
         except ValueError as exc:
@@ -384,6 +386,7 @@ def build_server(repo: Repository) -> MCPServer:
         session: str | None = None,
         since: str | None = None,
         limit: int = 20,
+        offset: Annotated[int, Field(ge=0)] = 0,
         max_chars: int = PREVIEW_CHARS,
     ) -> CallToolResult:
         """List recent memories newest-first, optionally filtered."""
@@ -393,6 +396,7 @@ def build_server(repo: Repository) -> MCPServer:
                 session=session,
                 since=since,
                 limit=limit,
+                offset=offset,
                 max_chars=max_chars,
             )
         except ValueError as exc:

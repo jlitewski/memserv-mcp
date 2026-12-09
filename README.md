@@ -85,7 +85,13 @@ working directory for `.git`, `pyproject.toml`, `package.json`, or
 same memory, and a CJK prefix such as `日本語` matches a longer run such as
 `日本語のメモです`. Because unicode61 stores a contiguous CJK run as one token,
 infix CJK queries (`メモ`) are filled by a bounded substring fallback. Terms are
-ORed; punctuation and FTS operators are quoted, never evaluated.
+ORed by default; `match="all"` requires every term and filters hybrid/vector
+hits the same way. Punctuation and FTS operators are quoted, never evaluated.
+
+`recall` and `timeline` accept `limit` plus an `offset`. Lexical recall reports
+an exact `total`, `has_more`, and `next_offset`; hybrid/vector recall reports
+`total: null` because an exact count is not meaningful for a fused ranking.
+Recall offsets are capped at 1000, timeline offsets at 10000.
 
 ### Keyed slots
 

@@ -246,6 +246,10 @@ class RecallResult(BaseModel):
     count: int
     mode: Literal["lexical", "hybrid", "vector"] = "lexical"
     match: RecallMatch = "any"
+    offset: int = 0
+    total: int | None = None
+    has_more: bool = False
+    next_offset: int | None = None
     degraded: bool = False
     reason: str | None = None
     truncated: bool = False
@@ -254,6 +258,10 @@ class RecallResult(BaseModel):
 class TimelineResult(BaseModel):
     memories: list[MemoryCard]
     count: int
+    offset: int = 0
+    total: int = 0
+    has_more: bool = False
+    next_offset: int | None = None
 
 
 class PrimeResult(BaseModel):

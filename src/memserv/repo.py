@@ -56,6 +56,7 @@ from .scope import (
     project_root_from_env_or_cwd,
 )
 from .search import (
+    lexical_count,
     lexical_search,
     query_tokens,
     rrf_fuse,
@@ -988,6 +989,7 @@ class Repository:
         tags: list[str] | None = None,
         retention: str = "durable",
         limit: int = 10,
+        offset: int = 0,
         max_chars: int = PREVIEW_CHARS,
         match: str = "any",
     ) -> RecallResult:
@@ -1008,6 +1010,10 @@ class Repository:
             raise ValueError("limit must be >= 1")
         if limit > 100:
             raise ValueError("limit must be <= 100")
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
+        if offset > 1000:
+            raise ValueError("offset must be <= 1000")
         if max_chars < 1:
             raise ValueError("max_chars must be >= 1")
 
@@ -1024,6 +1030,7 @@ class Repository:
         degraded = False
         reason: str | None = None
         result_mode: str = "lexical"
+        fetch_limit = offset + limit
 
         if mode != "vector":
             lexical_rows = lexical_search(
@@ -1034,7 +1041,7 @@ class Repository:
                 kinds=kinds,
                 tags=clean_tag_list,
                 retention=retention,
-                limit=limit,
+                limit=fetch_limit,
                 match=match,
             )
 
@@ -1060,7 +1067,7 @@ class Repository:
                         kinds=kinds,
                         tags=clean_tag_list,
                         retention=retention,
-                        limit=limit,
+                        limit=fetch_limit,
                     )
                 except (sqlite3.Error, vector.VectorError) as exc:
                     if mode == "vector":
@@ -1084,30 +1091,52 @@ class Repository:
             degraded = True
             reason = "no embedding backend configured; returning lexical results"
 
+        total: int | None = None
         if result_mode == "lexical":
+            total = lexical_count(
+                conn,
+                query,
+                namespace_ids,
+                now=now,
+                kinds=kinds,
+                tags=clean_tag_list,
+                retention=retention,
+                match=match,
+            )
+            page_rows = lexical_rows[offset : offset + limit]
             scores = []
-            for position, row in enumerate(lexical_rows):
+            for position, row in enumerate(page_rows, start=offset):
                 score = 1.0 / (60 + position + 1)
                 if row["flagged"] or row["trust"] == "external":
                     score *= 0.8
                 score *= 1.0 + min(int(row["access_count"]), 10) * 0.001
                 scores.append(score)
             cards = self._cards(
-                conn, lexical_rows, content_limit=max_chars, scores=scores
+                conn, page_rows, content_limit=max_chars, scores=scores
             )
-            cards.sort(key=lambda card: card.score or 0.0, reverse=True)
-            used_rows = lexical_rows
+            used_rows = page_rows
+            fetched = len(lexical_rows)
         else:
             fused = rrf_fuse(lexical_rows, vector_rows)
-            used_rows = [row for row, _ in fused]
-            scores = [score for _, score in fused]
+            page_fused = fused[offset : offset + limit]
+            used_rows = [row for row, _ in page_fused]
+            scores = [score for _, score in page_fused]
             cards = self._cards(
                 conn, used_rows, content_limit=max_chars, scores=scores
             )
+            fetched = len(fused)
 
         truncated = any(len(row["content"]) > max_chars for row in used_rows)
         if used_rows:
             self._touch(conn, [int(row["id"]) for row in used_rows])
+
+        if total is not None:
+            has_more = offset + len(cards) < total
+        else:
+            # Vector/fused results do not have a cheap exact total; a full
+            # fetched window means another page may exist.
+            has_more = fetched >= fetch_limit and bool(cards)
+        next_offset = offset + len(cards) if has_more else None
 
         return RecallResult(
             query=query,
@@ -1115,6 +1144,10 @@ class Repository:
             count=len(cards),
             mode=result_mode,  # type: ignore[arg-type]
             match=match,  # type: ignore[arg-type]
+            offset=offset,
+            total=total,
+            has_more=has_more,
+            next_offset=next_offset,
             degraded=degraded,
             reason=reason,
             truncated=truncated,
@@ -1438,12 +1471,17 @@ class Repository:
         session: str | None = None,
         since: str | None = None,
         limit: int = 20,
+        offset: int = 0,
         max_chars: int = PREVIEW_CHARS,
     ) -> TimelineResult:
         if limit < 1:
             raise ValueError("limit must be >= 1")
         if limit > 200:
             raise ValueError("limit must be <= 200")
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
+        if offset > 10000:
+            raise ValueError("offset must be <= 10000")
         if max_chars < 1:
             raise ValueError("max_chars must be >= 1")
         since_value = (
@@ -1466,19 +1504,29 @@ class Repository:
         if since_value is not None:
             clauses.append("m.created_at >= ?")
             params.append(since_value)
-        params.append(limit)
+        where = " AND ".join(clauses)
+        total = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM memories m WHERE " + where, params
+            ).fetchone()[0]
+        )
         rows = list(
             conn.execute(
                 "SELECT m.*, n.name AS namespace_name FROM memories m "
                 "JOIN namespaces n ON n.id = m.namespace_id "
-                "WHERE " + " AND ".join(clauses) + " "
-                "ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
-                params,
+                f"WHERE {where} "
+                "ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?",
+                [*params, limit, offset],
             )
         )
+        has_more = offset + len(rows) < total
         return TimelineResult(
             memories=self._cards(conn, rows, content_limit=max_chars),
             count=len(rows),
+            offset=offset,
+            total=total,
+            has_more=has_more,
+            next_offset=offset + len(rows) if has_more else None,
         )
 
     def related(

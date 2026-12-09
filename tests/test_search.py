@@ -130,6 +130,64 @@ def test_vector_mode_without_backend_errors(repo: Repository) -> None:
     assert hybrid.degraded is True
 
 
+def test_recall_paginates_with_a_stable_tie_breaker(repo: Repository) -> None:
+    uids = [write(repo, f"alpha item {number}").uid for number in range(5)]
+
+    first = repo.recall("alpha", limit=2)
+    assert first.total == 5
+    assert first.offset == 0
+    assert first.has_more is True
+    assert first.next_offset == 2
+
+    second = repo.recall("alpha", limit=2, offset=2)
+    assert second.offset == 2
+    assert second.next_offset == 4
+
+    third = repo.recall("alpha", limit=2, offset=4)
+    assert third.count == 1
+    assert third.has_more is False
+    assert third.next_offset is None
+
+    seen = [card.uid for page in (first, second, third) for card in page.memories]
+    assert seen == list(reversed(uids))
+
+    past = repo.recall("alpha", limit=2, offset=10)
+    assert past.count == 0
+    assert past.total == 5
+    assert past.has_more is False
+
+
+def test_recall_rejects_bad_offsets(repo: Repository) -> None:
+    write(repo, "alpha")
+    with pytest.raises(ValueError, match="offset"):
+        repo.recall("alpha", offset=-1)
+    with pytest.raises(ValueError, match="offset"):
+        repo.recall("alpha", offset=1001)
+
+
+def test_timeline_paginates(repo: Repository) -> None:
+    uids = [write(repo, f"timeline item {number}").uid for number in range(5)]
+
+    first = repo.timeline(limit=2)
+    assert first.total == 5
+    assert first.has_more is True
+    assert first.next_offset == 2
+    second = repo.timeline(limit=2, offset=2)
+    third = repo.timeline(limit=2, offset=4)
+    assert third.count == 1
+    assert third.has_more is False
+
+    seen = [card.uid for page in (first, second, third) for card in page.memories]
+    assert seen == list(reversed(uids))
+
+    empty = repo.timeline(offset=10)
+    assert empty.count == 0
+    assert empty.total == 5
+
+    with pytest.raises(ValueError, match="offset"):
+        repo.timeline(offset=-1)
+
+
 def test_timeline_newest_first(repo: Repository) -> None:
     first = write(repo, "older fact")
     second = write(repo, "newer fact")

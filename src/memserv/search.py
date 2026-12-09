@@ -175,7 +175,7 @@ def lexical_search(
         "JOIN memories m ON m.id = memories_fts.rowid "
         "JOIN namespaces n ON n.id = m.namespace_id "
         "WHERE " + " AND ".join(["memories_fts MATCH ?", *clauses]) + " "
-        "ORDER BY rank ASC, m.created_at DESC "
+        "ORDER BY rank ASC, m.created_at DESC, m.id DESC "
         "LIMIT ?"
     )
     rows = list(conn.execute(sql, [match_expression, *params, limit]))
@@ -321,7 +321,9 @@ def vector_search(
     by_id = {int(row["id"]): row for row in rows}
     ordered = [
         by_id[memory_id]
-        for memory_id in sorted(distances, key=lambda mid: distances[mid])
+        for memory_id in sorted(
+            distances, key=lambda mid: (distances[mid], mid)
+        )
         if memory_id in by_id
     ]
     return ordered[:limit]
