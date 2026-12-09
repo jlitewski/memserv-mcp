@@ -301,7 +301,38 @@ def test_stats(repo: Repository) -> None:
     assert stats.live == 1
     assert stats.tombstoned == 1
     assert stats.ephemeral_live == 1
+    assert stats.expired_live == 0
     assert stats.embed_backend == "none"
+
+
+def test_expired_rows_are_not_live_for_stats_get_or_the_row_cap(project) -> None:
+    import time
+
+    repo = Repository(
+        project / "expired.db", project_root=project, max_rows_per_ns=1
+    )
+    repo.init()
+    try:
+        expiring = write(repo, "expiring durable", ttl=1)
+        time.sleep(1.1)
+
+        stats = repo.stats()
+        assert stats.live == 0
+        assert stats.expired_live == 1
+        assert stats.ephemeral_live == 0
+        assert stats.kinds == {}
+        assert stats.namespaces[-1].live == 0
+
+        card = repo.get_memory(expiring.uid)
+        assert card is not None
+        assert card.expired is True
+        assert card.deleted is False
+
+        fresh = write(repo, "fresh durable")
+        assert fresh.stored is True
+        assert repo.stats().live == 1
+    finally:
+        repo.close()
 
 
 def test_stats_empty_namespace_has_zero_counts(repo: Repository) -> None:

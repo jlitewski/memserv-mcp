@@ -330,6 +330,7 @@ class Repository:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             expires_at=row["expires_at"],
+            expired=bool(row["expires_at"]) and row["expires_at"] <= now_iso(),
             deleted=row["deleted_at"] is not None,
             delete_reason=row["delete_reason"],
             access_count=int(row["access_count"]),
@@ -921,8 +922,10 @@ class Repository:
     def _live_count(self, conn: sqlite3.Connection, namespace_id: int) -> int:
         row = conn.execute(
             "SELECT COUNT(*) AS n FROM memories "
-            "WHERE namespace_id = ? AND deleted_at IS NULL AND retention = 'durable'",
-            (namespace_id,),
+            "WHERE namespace_id = ? AND deleted_at IS NULL "
+            "AND retention = 'durable' "
+            "AND (expires_at IS NULL OR expires_at > ?)",
+            (namespace_id, now_iso()),
         ).fetchone()
         return int(row["n"])
 
@@ -1996,13 +1999,18 @@ class Repository:
     def stats(self) -> StatsResult:
         conn = self.connection()
         version = db.schema_version(conn)
+        now = now_iso()
         namespaces: list[NamespaceStats] = []
         for row in conn.execute(
             "SELECT n.name, n.path, n.kind, "
-            "SUM(CASE WHEN m.id IS NOT NULL AND m.deleted_at IS NULL THEN 1 ELSE 0 END) AS live, "
-            "SUM(CASE WHEN m.id IS NOT NULL AND m.deleted_at IS NOT NULL THEN 1 ELSE 0 END) AS tombstoned "
+            "SUM(CASE WHEN m.id IS NOT NULL AND m.deleted_at IS NULL "
+            "AND (m.expires_at IS NULL OR m.expires_at > ?) "
+            "THEN 1 ELSE 0 END) AS live, "
+            "SUM(CASE WHEN m.id IS NOT NULL AND m.deleted_at IS NOT NULL "
+            "THEN 1 ELSE 0 END) AS tombstoned "
             "FROM namespaces n LEFT JOIN memories m ON m.namespace_id = n.id "
-            "GROUP BY n.id ORDER BY n.kind, n.name"
+            "GROUP BY n.id ORDER BY n.kind, n.name",
+            (now,),
         ):
             namespaces.append(
                 NamespaceStats(
@@ -2016,13 +2024,18 @@ class Repository:
 
         kinds: dict[str, int] = {}
         for row in conn.execute(
-            "SELECT kind, COUNT(*) AS n FROM memories WHERE deleted_at IS NULL GROUP BY kind"
+            "SELECT kind, COUNT(*) AS n FROM memories "
+            "WHERE deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?) "
+            "GROUP BY kind",
+            (now,),
         ):
             kinds[row["kind"]] = int(row["n"])
 
         live = int(
             conn.execute(
-                "SELECT COUNT(*) AS n FROM memories WHERE deleted_at IS NULL"
+                "SELECT COUNT(*) AS n FROM memories WHERE deleted_at IS NULL "
+                "AND (expires_at IS NULL OR expires_at > ?)",
+                (now,),
             ).fetchone()["n"]
         )
         tombstoned = int(
@@ -2033,19 +2046,33 @@ class Repository:
         ephemeral = int(
             conn.execute(
                 "SELECT COUNT(*) AS n FROM memories "
-                "WHERE deleted_at IS NULL AND retention = 'ephemeral'"
+                "WHERE deleted_at IS NULL AND retention = 'ephemeral' "
+                "AND (expires_at IS NULL OR expires_at > ?)",
+                (now,),
+            ).fetchone()["n"]
+        )
+        expired_live = int(
+            conn.execute(
+                "SELECT COUNT(*) AS n FROM memories "
+                "WHERE deleted_at IS NULL AND expires_at IS NOT NULL "
+                "AND expires_at <= ?",
+                (now,),
             ).fetchone()["n"]
         )
         pending = int(
             conn.execute(
                 "SELECT COUNT(*) AS n FROM memories "
-                "WHERE deleted_at IS NULL AND embedding_state IN ('pending','inflight')"
+                "WHERE deleted_at IS NULL AND embedding_state IN ('pending','inflight') "
+                "AND (expires_at IS NULL OR expires_at > ?)",
+                (now,),
             ).fetchone()["n"]
         )
         embedding_counts: dict[str, int] = {}
         for state_row in conn.execute(
             "SELECT embedding_state, COUNT(*) AS n FROM memories "
-            "WHERE deleted_at IS NULL GROUP BY embedding_state"
+            "WHERE deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?) "
+            "GROUP BY embedding_state",
+            (now,),
         ):
             embedding_counts[state_row["embedding_state"]] = int(state_row["n"])
         project_namespace = None
@@ -2068,6 +2095,7 @@ class Repository:
             live=live,
             tombstoned=tombstoned,
             ephemeral_live=ephemeral,
+            expired_live=expired_live,
             kinds=kinds,
             embed_backend=self.embedding.backend,
             embed_model=self.embedding.model,

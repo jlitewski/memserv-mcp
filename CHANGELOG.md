@@ -39,6 +39,9 @@ The first working core, built milestone by milestone.
 - This repository is stdio-only; no HTTP transport or container packaging.
 
 ### Fixed
+- Expired-but-unpurged rows no longer count as live in `stats`, `get_memory`,
+  or `MEMSERV_MAX_ROWS_PER_NS`; they are reported as `expired_live` and cards
+  carry `expired: true`.
 - `recall` is Unicode-aware: accented Latin queries match with or without
   diacritics, CJK prefix queries match a longer run, and a pure-CJK query no
   longer errors as “no searchable terms.”

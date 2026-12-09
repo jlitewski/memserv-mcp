@@ -123,6 +123,7 @@ class MemoryCard(BaseModel):
     created_at: str
     updated_at: str
     expires_at: str | None = None
+    expired: bool = False
     deleted: bool = False
     delete_reason: str | None = None
     access_count: int = 0
@@ -312,6 +313,7 @@ class StatsResult(BaseModel):
     live: int
     tombstoned: int
     ephemeral_live: int
+    expired_live: int = 0
     kinds: dict[str, int]
     embed_backend: str
     embed_model: str | None = None

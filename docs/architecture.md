@@ -117,6 +117,9 @@ retrieval to lexical and are visible in `stats`.
 - Startup: purge expired rows, defensively dedupe exact hashes (bounded 2s),
   reset stale embedding work, start the worker, drain a capped backfill,
   checkpoint WAL.
+- Expired-but-unpurged rows are not live: `stats` excludes them (they appear in
+  `expired_live`), `get_memory` marks them `expired`, and they do not count
+  toward `MEMSERV_MAX_ROWS_PER_NS`.
 - `consolidate` clusters near-duplicates within a namespace/kind/slot, using
   exact hashes, trigram Jaccard, or vector cosine. It is dry-run by default.
   Applying tombstones losers, re-points edges, unions tags, updates the content
