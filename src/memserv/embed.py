@@ -189,10 +189,25 @@ class EmbeddingService:
         self.model = model
         self.dim = dim or (provider.declared_dim if provider is not None else None)
         self.configured_dim = configured_dim
+        self.config_error: str | None = None
+        if (
+            provider is not None
+            and configured_dim is not None
+            and provider.declared_dim is not None
+            and provider.declared_dim != configured_dim
+        ):
+            self.config_error = (
+                f"MEMSERV_EMBED_DIM={configured_dim} does not match "
+                f"{model or provider.model}'s {provider.declared_dim} dimensions; "
+                "fix or remove MEMSERV_EMBED_DIM"
+            )
+            self.status = "config_error"
+            self.last_error = self.config_error
         self.embed_ephemeral = embed_ephemeral
         self.backfill = max(0, int(backfill))
-        self.status = "disabled" if backend == "none" else "unchecked"
-        self.last_error: str | None = None
+        if self.config_error is None:
+            self.status = "disabled" if backend == "none" else "unchecked"
+        self.last_error = self.config_error
 
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._idle = threading.Event()
@@ -247,6 +262,8 @@ class EmbeddingService:
     def start(self, conn: sqlite3.Connection) -> None:
         if not self.active or self._started:
             return
+        if self.config_error is not None:
+            raise EmbeddingConfigError(self.config_error)
         try:
             vector.load_extension(conn)
         except vector.VectorError as exc:
@@ -273,12 +290,12 @@ class EmbeddingService:
             and self.configured_dim is not None
             and self.provider.declared_dim != self.configured_dim
         ):
-            raise self._mismatch(
+            raise self._config_mismatch(
                 f"MEMSERV_EMBED_DIM={self.configured_dim} does not match the "
                 f"model's {self.provider.declared_dim} dimensions"
             )
         if self.configured_dim is not None and dim != self.configured_dim:
-            raise self._mismatch(
+            raise self._config_mismatch(
                 f"MEMSERV_EMBED_DIM={self.configured_dim} but the model "
                 f"produced {dim} dimensions"
             )
@@ -598,6 +615,11 @@ class EmbeddingService:
             f"{detail}; run `memserv reindex` to rebuild the vector index"
         )
 
+    def _config_mismatch(self, detail: str) -> EmbeddingConfigError:
+        return EmbeddingConfigError(
+            f"{detail}; fix or remove MEMSERV_EMBED_DIM and restart"
+        )
+
     # -- query / delete ----------------------------------------------------
 
     def embed_query(self, text: str) -> list[float] | None:
@@ -668,6 +690,8 @@ class EmbeddingService:
                 "no embedding backend is configured; set "
                 "MEMSERV_EMBED_BACKEND=local or openai"
             )
+        if self.config_error is not None:
+            raise EmbeddingConfigError(self.config_error)
         was_started = self._started
         if was_started:
             self.stop()
@@ -699,7 +723,7 @@ class EmbeddingService:
             raise EmbeddingConfigError("provider returned an empty embedding")
         dim = len(vectors[0])
         if self.configured_dim is not None and dim != self.configured_dim:
-            raise self._mismatch(
+            raise self._config_mismatch(
                 f"MEMSERV_EMBED_DIM={self.configured_dim} but the model "
                 f"produced {dim} dimensions"
             )

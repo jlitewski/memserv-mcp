@@ -252,6 +252,44 @@ def test_dimension_and_model_guard(tmp_path: Path, project: Path) -> None:
         conn.close()
 
 
+def test_configured_dim_mismatch_is_a_config_error_not_a_reindex_loop(
+    tmp_path: Path, project: Path
+) -> None:
+    provider = FakeEmbeddingProvider(dim=4)
+    service = EmbeddingService(
+        db_path=tmp_path / "config.db",
+        backend="local",
+        provider=provider,
+        model=provider.model,
+        dim=4,
+        configured_dim=8,
+    )
+    assert service.status == "config_error"
+    assert "MEMSERV_EMBED_DIM" in (service.last_error or "")
+
+    conn = db.connect(tmp_path / "config.db")
+    try:
+        with pytest.raises(EmbeddingConfigError) as start_error:
+            service.start(conn)
+        assert "MEMSERV_EMBED_DIM" in str(start_error.value)
+        assert "reindex" not in str(start_error.value)
+
+        with pytest.raises(EmbeddingConfigError) as reindex_error:
+            service.reindex(conn)
+        assert "MEMSERV_EMBED_DIM" in str(reindex_error.value)
+        assert "reindex" not in str(reindex_error.value)
+    finally:
+        service.stop()
+        conn.close()
+
+    repo = Repository(tmp_path / "config.db", project_root=project, embedding=service)
+    repo.init(start_embeddings=False)
+    stats = repo.stats()
+    assert stats.embed_status == "config_error"
+    assert "MEMSERV_EMBED_DIM" in (stats.embed_error or "")
+    repo.close()
+
+
 def test_update_reembeds_and_forget_removes_vector(
     tmp_path: Path, project: Path
 ) -> None:

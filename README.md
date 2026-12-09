@@ -190,7 +190,10 @@ them makes startup refuse to run until you rebuild:
 memserv reindex          # CLI, works even when startup would refuse
 ```
 
-The `reindex` MCP tool does the same synchronously. Ephemeral memories are
+The `reindex` MCP tool does the same synchronously. `reindex` handles a changed
+backend, model, or vector-table dimension. If `MEMSERV_EMBED_DIM` itself is
+wrong, reindex cannot help — fix or remove the variable and restart. `stats`
+shows `embed_status: "config_error"` with the mismatch. Ephemeral memories are
 embedded only when `MEMSERV_EMBED_EPHEMERAL=1`. Embedding input is capped at
 8,000 characters per memory.
 

@@ -39,6 +39,9 @@ The first working core, built milestone by milestone.
 - This repository is stdio-only; no HTTP transport or container packaging.
 
 ### Fixed
+- A wrong `MEMSERV_EMBED_DIM` is now reported as a configuration error in
+  `stats`, `serve`, and `reindex` with the fix (change or remove the variable)
+  instead of suggesting a reindex that would fail the same way.
 - Expired-but-unpurged rows no longer count as live in `stats`, `get_memory`,
   or `MEMSERV_MAX_ROWS_PER_NS`; they are reported as `expired_live` and cards
   carry `expired: true`.

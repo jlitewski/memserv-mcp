@@ -133,6 +133,7 @@ retrieval to lexical and are visible in `stats`.
 | Embedding extra missing | fail fast with install hint |
 | Embedding probe/model/network failure | degrade to lexical, writes continue |
 | Vector table mismatch | refuse startup; `memserv reindex` rebuilds |
+| Configured dimension disagrees with the model | refuse startup; fix or remove `MEMSERV_EMBED_DIM` (reindex reuses it) |
 | Policy backend down | deterministic rules still apply; fail-open/closed |
 | Rules file unreadable/malformed | warn and skip that content |
 | SQLite busy | WAL + `busy_timeout` + bounded `BEGIN IMMEDIATE` retry |
