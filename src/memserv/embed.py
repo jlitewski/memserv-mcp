@@ -221,6 +221,7 @@ class EmbeddingService:
         self._idle.set()
         self._thread: threading.Thread | None = None
         self._started = False
+        self._stopping = False
         self._query_cache: OrderedDict[str, list[float]] = OrderedDict()
         self._cache_lock = threading.Lock()
 
@@ -337,6 +338,7 @@ class EmbeddingService:
             )
         self._reset_stale(conn)
         self._mark_unembedded(conn)
+        self._stopping = False
         self._start_worker()
         self._enqueue_backfill(conn)
         if self._queue.unfinished_tasks == 0:
@@ -347,6 +349,7 @@ class EmbeddingService:
         thread = self._thread
         if thread is None:
             return
+        self._stopping = True
         self._queue.put(None)
         thread.join(timeout=15)
         if thread.is_alive():  # pragma: no cover - defensive
@@ -404,7 +407,10 @@ class EmbeddingService:
                     for _ in batch:
                         self._queue.task_done()
                     if self._queue.unfinished_tasks == 0:
-                        self._idle.set()
+                        if not self._stopping:
+                            self._refill_backfill(conn)
+                        if self._queue.unfinished_tasks == 0:
+                            self._idle.set()
         finally:
             conn.close()
 
@@ -591,16 +597,21 @@ class EmbeddingService:
         )
 
     def _enqueue_backfill(self, conn: sqlite3.Connection) -> None:
-        if self.backfill <= 0:
-            return
+        self._refill_backfill(conn)
+
+    def _refill_backfill(self, conn: sqlite3.Connection) -> int:
+        """Queue the next batch of pending rows; the worker repeats until none."""
+        if self.backfill <= 0 or self._stopping:
+            return 0
         rows = conn.execute(
             "SELECT uid FROM memories WHERE deleted_at IS NULL "
             "AND embedding_state = 'pending' "
             "ORDER BY created_at, id LIMIT ?",
             (self.backfill,),
-        )
+        ).fetchall()
         for row in rows:
             self.enqueue_uid(row["uid"])
+        return len(rows)
 
     def _probe(self) -> int | None:
         try:

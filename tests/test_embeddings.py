@@ -66,6 +66,7 @@ def make_repo(
     embed_ephemeral: bool = False,
     db_path: Path | None = None,
     init: bool = True,
+    backfill: int = 200,
 ) -> Repository:
     path = db_path or (tmp_path / "embed.db")
     service = EmbeddingService(
@@ -76,6 +77,7 @@ def make_repo(
         dim=provider.dim,
         configured_dim=provider.dim,
         embed_ephemeral=embed_ephemeral,
+        backfill=backfill,
     )
     repo = Repository(path, project_root=project, embedding=service)
     if init:
@@ -347,6 +349,35 @@ def test_configured_dim_mismatch_is_a_config_error_not_a_reindex_loop(
     assert stats.embed_status == "config_error"
     assert "MEMSERV_EMBED_DIM" in (stats.embed_error or "")
     repo.close()
+
+
+def test_backfill_drains_beyond_the_batch_limit(
+    tmp_path: Path, project: Path
+) -> None:
+    db_path = tmp_path / "backfill-large.db"
+    plain = Repository(db_path, project_root=project)
+    plain.init()
+    try:
+        for number in range(120):
+            write(plain, f"backfill row {number} with some words")
+    finally:
+        plain.close()
+
+    repo = make_repo(
+        tmp_path,
+        project,
+        FakeEmbeddingProvider(),
+        db_path=db_path,
+        backfill=25,
+    )
+    try:
+        assert repo.embedding.flush(20)
+        stats = repo.stats()
+        assert stats.embedding_counts.get("ok") == 120
+        assert stats.pending_embeddings == 0
+        assert stats.vector_rows == 120
+    finally:
+        repo.close()
 
 
 def test_update_reembeds_and_forget_removes_vector(

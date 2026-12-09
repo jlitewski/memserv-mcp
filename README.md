@@ -227,8 +227,9 @@ Set `MEMSERV_EMBED_BACKEND=local` or `openai`. For any OpenAI-compatible
 server, also set `MEMSERV_EMBED_BASE_URL` (for example a llama.cpp router
 serving `qwen3-embedding-4b` at 2560 dimensions) and `MEMSERV_EMBED_DIM` unless
 the endpoint declares its dimension. A background worker embeds writes
-in batches, marks rows `pending`/`inflight`/`ok`/`failed`, and backfills up to
-`MEMSERV_EMBED_BACKFILL` pending rows at startup. Recall modes:
+in batches, marks rows `pending`/`inflight`/`ok`/`failed`, and drains pending
+rows in worker-sized batches of `MEMSERV_EMBED_BACKFILL` at startup (the worker
+refills until none remain). Recall modes:
 
 - `mode="lexical"` — FTS5 only.
 - `mode="auto"` — hybrid when an embedding backend is active, lexical otherwise.
