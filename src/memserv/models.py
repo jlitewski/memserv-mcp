@@ -140,6 +140,22 @@ class TimelineResult(BaseModel):
     count: int
 
 
+class PrimeResult(BaseModel):
+    scope: Scope
+    budget: int
+    tokens_used: int
+    truncated: bool
+    include_ephemeral: bool
+    project_namespace: str | None = None
+    preferences: list[MemoryCard] = Field(default_factory=list)
+    conventions: list[MemoryCard] = Field(default_factory=list)
+    facts: list[MemoryCard] = Field(default_factory=list)
+    plans: list[MemoryCard] = Field(default_factory=list)
+    warnings: list[MemoryCard] = Field(default_factory=list)
+    recent: list[MemoryCard] = Field(default_factory=list)
+    total: int = 0
+
+
 class SlotResult(BaseModel):
     slot_key: str
     memories: list[MemoryCard]

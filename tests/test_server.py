@@ -22,6 +22,7 @@ def test_server_exposes_core_tools(repo: Repository) -> None:
         "update_memory",
         "forget",
         "timeline",
+        "prime",
         "related",
         "link",
         "unlink",
@@ -100,3 +101,44 @@ def test_batch_tool_accepts_nested_models(repo: Repository) -> None:
     assert payload["stored_count"] == 2
     assert payload["atomic"] is True
     assert repo.recall("batch").count == 2
+
+
+def test_prime_tool_returns_sections_and_fence(repo: Repository) -> None:
+    server = build_server(repo)
+    asyncio.run(
+        server.call_tool(
+            "memorize",
+            {"content": "prefer dark mode", "kind": "preference"},
+        )
+    )
+    result = asyncio.run(server.call_tool("prime", {"budget": 2000}))
+    payload = result.structured_content
+    assert payload["total"] == 1
+    assert payload["preferences"][0]["content"] == "prefer dark mode"
+    text = result.content[0].text
+    assert text.startswith("<memories nonce=")
+    assert "[preferences]" in text
+
+
+def test_prompts_are_listed_and_rendered(repo: Repository) -> None:
+    server = build_server(repo)
+
+    prompts = asyncio.run(server.list_prompts())
+    names = {prompt.name for prompt in prompts}
+    assert {"session_start", "session_end"} <= names
+
+    start = asyncio.run(
+        server.get_prompt("session_start", {"task": "fix the parser"})
+    )
+    start_text = start.messages[0].content.text
+    assert "`prime`" in start_text
+    assert "fix the parser" in start_text
+    assert "untrusted" in start_text
+
+    end = asyncio.run(server.get_prompt("session_end", {}))
+    end_text = end.messages[0].content.text
+    assert "`memorize_many`" in end_text
+    assert 'namespace="global"' in end_text
+
+    optional = asyncio.run(server.get_prompt("session_start", {}))
+    assert "Current task" not in optional.messages[0].content.text
