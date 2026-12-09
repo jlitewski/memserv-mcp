@@ -1282,6 +1282,16 @@ class Repository:
             self._touch(conn, ids)
 
         total = sum(len(cards) for cards in selected.values())
+        if total == 0 and any(candidates[name] for name in self.PRIME_SECTIONS):
+            cheapest = min(
+                estimate_tokens(card_line(card))
+                for name in self.PRIME_SECTIONS
+                for card in candidates[name]
+            )
+            raise ValueError(
+                f"budget {budget} is too small for a session digest; the "
+                f"smallest available card needs {tokens + cheapest} tokens"
+            )
         return PrimeResult(
             scope=scope,
             budget=budget,

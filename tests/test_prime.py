@@ -157,6 +157,16 @@ def test_prime_rejects_tiny_budget(repo: Repository) -> None:
         repo.prime(budget=10)
 
 
+def test_prime_explains_when_budget_cannot_fit_a_card(repo: Repository) -> None:
+    import pytest
+
+    write(repo, "E" * 4000, kind="fact")
+
+    with pytest.raises(ValueError, match="smallest available card") as exc:
+        repo.prime(budget=64)
+    assert "64" in str(exc.value)
+
+
 def test_prime_skips_expensive_card_but_keeps_cheaper_ones(repo: Repository) -> None:
     # The most important fact is too big for the budget; the cheaper one
     # behind it must still be selected instead of dropping the section.
