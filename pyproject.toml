@@ -28,7 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "sqlite-vec>=0.1.9"]
+dev = ["pytest>=8", "ruff>=0.6", "sqlite-vec>=0.1.9"]
 embeddings-local = ["sqlite-vec>=0.1.9", "fastembed>=0.7"]
 embeddings-openai = ["sqlite-vec>=0.1.9", "openai>=1.40"]
 decision-openai = ["openai>=1.40"]
@@ -47,7 +47,23 @@ memserv = "memserv.__main__:main"
 packages = ["src/memserv"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "README.md", "pyproject.toml"]
+include = [
+  "src",
+  "tests",
+  "docs",
+  "README.md",
+  "CHANGELOG.md",
+  "LICENSE",
+  "pyproject.toml",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

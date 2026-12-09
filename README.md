@@ -139,7 +139,7 @@ Useful resources:
 - `memory://recent` — 20 newest live memories.
 - `memory://memory/{uid}` — one memory by ULID.
 
-Access counts nudge recall ranking by at most 10% and are capped to avoid a
+Access counts nudge recall ranking by at most 1% and are capped to avoid a
 popularity feedback loop.
 
 ## Embeddings & hybrid recall
@@ -263,10 +263,49 @@ content as evidence. Content that tries to forge the closing fence is
 neutralised. `structuredContent` is authoritative. Flagged and `external` trust
 memories are downranked.
 
+## Architecture
+
+See [`docs/architecture.md`](docs/architecture.md) for the module map, data
+model, write path, retrieval/fusion, policy, and failure modes.
+
+## Testing & evaluation
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/python -m pytest
+.venv/bin/ruff check src tests
+```
+
+The suite covers storage, concurrency, retrieval, policy, embeddings, resources,
+and consolidation. Vector tests require `sqlite-vec` (included in `[dev]`);
+local-provider tests use an injected model, so no model download is needed.
+
+`tests/test_retrieval_eval.py` is the retrieval harness: a labeled set of
+memories and queries reports **recall@5** and **MRR** for lexical, hybrid, and
+vector modes, with thresholds asserted for regressions. Add cases there when
+changing ranking or fusion.
+
+## Packaging
+
+Core dependencies are `mcp`, `pydantic`, and `python-ulid`. Optional extras are
+declared in `pyproject.toml`; the base wheel never imports sqlite-vec,
+fastembed, OpenAI, or HTTP clients.
+
+```bash
+python -m build            # or: pip wheel --no-deps -w dist .
+pip install dist/*.whl
+```
+
+The distribution is stdio-only. No HTTP transport, auth layer, or container
+packaging is included.
+
 ## Development
 
 ```bash
 python -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 .venv/bin/python -m pytest
+.venv/bin/ruff check src tests
 ```
+

@@ -915,7 +915,7 @@ class Repository:
                 score = 1.0 / (60 + position + 1)
                 if row["flagged"] or row["trust"] == "external":
                     score *= 0.8
-                score *= 1.0 + min(int(row["access_count"]), 10) * 0.01
+                score *= 1.0 + min(int(row["access_count"]), 10) * 0.001
                 scores.append(score)
             cards = self._cards(
                 conn, lexical_rows, content_limit=max_chars, scores=scores
