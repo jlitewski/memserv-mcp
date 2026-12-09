@@ -66,13 +66,25 @@ def _base_filters(
     kinds: list[str] | None,
     tags: list[str] | None,
     retention: str,
+    as_of: str | None = None,
 ) -> tuple[list[str], list[object]]:
-    clauses = [
-        "m.deleted_at IS NULL",
-        "(m.expires_at IS NULL OR m.expires_at > ?)",
-        f"m.namespace_id IN ({_placeholders(len(namespace_ids))})",
-    ]
-    params: list[object] = [now, *namespace_ids]
+    if as_of is None:
+        clauses = [
+            "m.deleted_at IS NULL",
+            "(m.expires_at IS NULL OR m.expires_at > ?)",
+            f"m.namespace_id IN ({_placeholders(len(namespace_ids))})",
+        ]
+        params: list[object] = [now, *namespace_ids]
+    else:
+        # Reconstruct visibility at an instant: created by then, not deleted by
+        # then, and not expired by then. Tombstones keep the rows for this.
+        clauses = [
+            "m.created_at <= ?",
+            "(m.deleted_at IS NULL OR m.deleted_at > ?)",
+            "(m.expires_at IS NULL OR m.expires_at > ?)",
+            f"m.namespace_id IN ({_placeholders(len(namespace_ids))})",
+        ]
+        params = [as_of, as_of, as_of, *namespace_ids]
 
     if retention != "any":
         clauses.append("m.retention = ?")
@@ -256,6 +268,98 @@ def row_contains_all(row: sqlite3.Row, tokens: list[str]) -> bool:
     """Whether a row's content or summary contains every query token."""
     haystack = f"{row['content']}\n{row['summary'] or ''}".casefold()
     return all(token.casefold() in haystack for token in tokens)
+
+
+def _term_filter(tokens: list[str], match: str) -> tuple[str, list[object]]:
+    if match not in ("any", "all"):
+        raise ValueError("match must be any or all")
+    matches = []
+    params: list[object] = []
+    for token in tokens:
+        pattern = _like_pattern(token)
+        matches.append(
+            "(m.content LIKE ? ESCAPE '\\' OR m.summary LIKE ? ESCAPE '\\')"
+        )
+        params.extend([pattern, pattern])
+    combination = " AND " if match == "all" else " OR "
+    return "(" + combination.join(matches) + ")", params
+
+
+def as_of_search(
+    conn: sqlite3.Connection,
+    query: str,
+    namespace_ids: list[int],
+    *,
+    at: str,
+    kinds: list[str] | None = None,
+    tags: list[str] | None = None,
+    retention: str = "durable",
+    limit: int = 10,
+    match: str = "any",
+) -> list[sqlite3.Row]:
+    """Historical lexical scan that can see rows deleted after ``at``.
+
+    The FTS index only holds live rows, so point-in-time recall deliberately
+    scans memory rows instead. It is an audit path, not the hot search path.
+    """
+    if not namespace_ids:
+        return []
+    tokens = query_tokens(query)
+    if not tokens:
+        raise ValueError(
+            "query contains no searchable terms; use timeline or prime for listings"
+        )
+    clauses, params = _base_filters(
+        namespace_ids,
+        now=at,
+        kinds=kinds,
+        tags=tags,
+        retention=retention,
+        as_of=at,
+    )
+    term_sql, term_params = _term_filter(tokens, match)
+    sql = (
+        "SELECT m.*, n.name AS namespace_name FROM memories m "
+        "JOIN namespaces n ON n.id = m.namespace_id "
+        "WHERE " + " AND ".join([*clauses, term_sql]) + " "
+        "ORDER BY m.importance DESC, m.created_at DESC, m.id DESC LIMIT ?"
+    )
+    return list(conn.execute(sql, [*params, *term_params, limit]))
+
+
+def as_of_count(
+    conn: sqlite3.Connection,
+    query: str,
+    namespace_ids: list[int],
+    *,
+    at: str,
+    kinds: list[str] | None = None,
+    tags: list[str] | None = None,
+    retention: str = "durable",
+    match: str = "any",
+) -> int:
+    if not namespace_ids:
+        return 0
+    tokens = query_tokens(query)
+    if not tokens:
+        raise ValueError(
+            "query contains no searchable terms; use timeline or prime for listings"
+        )
+    clauses, params = _base_filters(
+        namespace_ids,
+        now=at,
+        kinds=kinds,
+        tags=tags,
+        retention=retention,
+        as_of=at,
+    )
+    term_sql, term_params = _term_filter(tokens, match)
+    row = conn.execute(
+        "SELECT COUNT(*) FROM memories m WHERE "
+        + " AND ".join([*clauses, term_sql]),
+        [*params, *term_params],
+    ).fetchone()
+    return int(row[0])
 
 
 def vector_search(

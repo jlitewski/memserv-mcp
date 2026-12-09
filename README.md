@@ -93,6 +93,12 @@ an exact `total`, `has_more`, and `next_offset`; hybrid/vector recall reports
 `total: null` because an exact count is not meaningful for a fused ranking.
 Recall offsets are capped at 1000, timeline offsets at 10000.
 
+`recall(as_of="2026-12-09T12:00:00Z")` reconstructs lexical visibility at that
+instant: rows created by then, not deleted by then, and not expired by then.
+It scans rows rather than FTS so later tombstones remain visible at the earlier
+time. Vectors, hard deletes, and consolidation's in-place rewrites are not
+historically reconstructable; `as_of` is an audit path, not a hot search path.
+
 ### Keyed slots
 
 ```json

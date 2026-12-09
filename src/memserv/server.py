@@ -335,13 +335,16 @@ def build_server(repo: Repository) -> MCPServer:
         limit: int = 10,
         offset: Annotated[int, Field(ge=0)] = 0,
         max_chars: int = PREVIEW_CHARS,
+        as_of: str | None = None,
     ) -> CallToolResult:
         """Search stored memories by text.
 
         Lexical search is always available. `mode="hybrid"` asks for vector
         fusion and degrades to lexical with `degraded=true` when no embedding
         backend is configured; `mode="vector"` errors instead. `match="all"`
-        requires every query term instead of the default OR of terms.
+        requires every query term instead of the default OR of terms. `as_of`
+        reconstructs lexical visibility at an ISO 8601 instant, including rows
+        deleted later; vectors are not retained historically.
         """
         try:
             result = repo.recall(
@@ -355,6 +358,7 @@ def build_server(repo: Repository) -> MCPServer:
                 limit=limit,
                 offset=offset,
                 max_chars=max_chars,
+                as_of=as_of,
             )
         except ValueError as exc:
             raise ToolError(str(exc)) from exc

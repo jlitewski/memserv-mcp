@@ -248,6 +248,7 @@ class RecallResult(BaseModel):
     match: RecallMatch = "any"
     offset: int = 0
     total: int | None = None
+    as_of: str | None = None
     has_more: bool = False
     next_offset: int | None = None
     degraded: bool = False

@@ -188,6 +188,79 @@ def test_timeline_paginates(repo: Repository) -> None:
         repo.timeline(offset=-1)
 
 
+def test_recall_as_of_reconstructs_visibility(repo: Repository) -> None:
+    old = write(repo, "deploy old note")
+    new = write(repo, "deploy new note")
+    conn = repo.connection()
+    conn.execute(
+        "UPDATE memories SET created_at = ?, updated_at = ? WHERE uid = ?",
+        ("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z", old.uid),
+    )
+    conn.execute(
+        "UPDATE memories SET created_at = ?, updated_at = ? WHERE uid = ?",
+        ("2026-02-01T00:00:00.000Z", "2026-02-01T00:00:00.000Z", new.uid),
+    )
+    assert repo.forget_uid(old.uid).count == 1
+    conn.execute(
+        "UPDATE memories SET deleted_at = ? WHERE uid = ?",
+        ("2026-03-01T00:00:00.000Z", old.uid),
+    )
+
+    january = repo.recall("deploy", as_of="2026-01-15")
+    assert january.total == 1
+    assert [card.uid for card in january.memories] == [old.uid]
+    assert january.as_of == "2026-01-15T00:00:00.000Z"
+    assert january.memories[0].deleted is False
+
+    february = repo.recall("deploy", as_of="2026-02-15T00:00:00Z")
+    assert february.total == 2
+    assert [card.uid for card in february.memories] == [new.uid, old.uid]
+
+    march = repo.recall("deploy", as_of="2026-03-15")
+    assert march.total == 1
+    assert [card.uid for card in march.memories] == [new.uid]
+
+    assert repo.recall("deploy", as_of="2025-12-01").count == 0
+
+    with pytest.raises(ValueError, match="ISO 8601"):
+        repo.recall("deploy", as_of="not-a-date")
+    with pytest.raises(ValueError, match="lexical only"):
+        repo.recall("deploy", as_of="2026-01-15", mode="vector")
+
+
+def test_recall_as_of_respects_expiry(repo: Repository) -> None:
+    expiring = write(repo, "deploy temporary", retention="ephemeral")
+    repo.connection().execute(
+        "UPDATE memories SET created_at = ?, expires_at = ? WHERE uid = ?",
+        (
+            "2026-01-01T00:00:00.000Z",
+            "2026-06-01T00:00:00.000Z",
+            expiring.uid,
+        ),
+    )
+
+    assert (
+        repo.recall(
+            "deploy", as_of="2026-03-01", retention="any"
+        ).count
+        == 1
+    )
+    assert (
+        repo.recall(
+            "deploy", as_of="2026-07-01", retention="any"
+        ).count
+        == 0
+    )
+
+
+def test_recall_as_of_is_lexical_when_hybrid_requested(repo: Repository) -> None:
+    write(repo, "deploy note")
+    result = repo.recall("deploy", as_of="2026-01-15", mode="hybrid")
+    assert result.mode == "lexical"
+    assert result.degraded is True
+    assert "historical lexical" in (result.reason or "")
+
+
 def test_timeline_newest_first(repo: Repository) -> None:
     first = write(repo, "older fact")
     second = write(repo, "newer fact")

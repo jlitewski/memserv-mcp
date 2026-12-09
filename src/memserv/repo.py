@@ -56,6 +56,8 @@ from .scope import (
     project_root_from_env_or_cwd,
 )
 from .search import (
+    as_of_count,
+    as_of_search,
     lexical_count,
     lexical_search,
     query_tokens,
@@ -341,12 +343,14 @@ class Repository:
         content_limit: int | None = None,
         score: float | None = None,
         tags: list[str] | None = None,
+        at: str | None = None,
     ) -> MemoryCard:
         content = row["content"]
         if content_limit is not None and len(content) > content_limit:
             content = content[:content_limit].rstrip() + "…"
         if tags is None:
             tags = self._tags_for(conn, [int(row["id"])]).get(int(row["id"]), [])
+        reference = at or now_iso()
         return MemoryCard(
             uid=row["uid"],
             namespace=row["namespace_name"],
@@ -365,8 +369,9 @@ class Repository:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             expires_at=row["expires_at"],
-            expired=bool(row["expires_at"]) and row["expires_at"] <= now_iso(),
-            deleted=row["deleted_at"] is not None,
+            expired=bool(row["expires_at"]) and row["expires_at"] <= reference,
+            deleted=row["deleted_at"] is not None
+            and row["deleted_at"] <= reference,
             delete_reason=row["delete_reason"],
             access_count=int(row["access_count"]),
             score=score,
@@ -379,6 +384,7 @@ class Repository:
         *,
         content_limit: int | None = None,
         scores: Sequence[float] | None = None,
+        at: str | None = None,
     ) -> list[MemoryCard]:
         tags = self._tags_for(conn, [int(row["id"]) for row in rows])
         return [
@@ -388,6 +394,7 @@ class Repository:
                 content_limit=content_limit,
                 score=scores[i] if scores is not None else None,
                 tags=tags.get(int(row["id"]), []),
+                at=at,
             )
             for i, row in enumerate(rows)
         ]
@@ -992,6 +999,7 @@ class Repository:
         offset: int = 0,
         max_chars: int = PREVIEW_CHARS,
         match: str = "any",
+        as_of: str | None = None,
     ) -> RecallResult:
         if not query or not query.strip():
             raise ValueError(
@@ -1001,6 +1009,15 @@ class Repository:
             raise ValueError("mode must be auto, lexical, hybrid, or vector")
         if match not in ("any", "all"):
             raise ValueError("match must be any or all")
+        as_of_value = (
+            parse_iso_timestamp(as_of, field="as_of")
+            if as_of is not None
+            else None
+        )
+        if as_of_value is not None and mode == "vector":
+            raise ValueError(
+                "as_of recall is lexical only; historical vectors are not retained"
+            )
         if mode == "vector" and not self.embedding.active:
             raise ValueError(
                 "vector search requires an embedding backend; configure "
@@ -1022,8 +1039,9 @@ class Repository:
         now = now_iso()
         clean_tag_list = clean_tags(tags) or None
 
-        use_vector = mode == "vector" or (
-            mode in ("auto", "hybrid") and self.embedding.active
+        use_vector = as_of_value is None and (
+            mode == "vector"
+            or (mode in ("auto", "hybrid") and self.embedding.active)
         )
         lexical_rows: list[sqlite3.Row] = []
         vector_rows: list[sqlite3.Row] = []
@@ -1032,7 +1050,22 @@ class Repository:
         result_mode: str = "lexical"
         fetch_limit = offset + limit
 
-        if mode != "vector":
+        if as_of_value is not None:
+            if mode != "lexical":
+                degraded = True
+                reason = "as_of recall uses a historical lexical scan"
+            lexical_rows = as_of_search(
+                conn,
+                query,
+                namespace_ids,
+                at=as_of_value,
+                kinds=kinds,
+                tags=clean_tag_list,
+                retention=retention,
+                limit=fetch_limit,
+                match=match,
+            )
+        elif mode != "vector":
             lexical_rows = lexical_search(
                 conn,
                 query,
@@ -1087,22 +1120,34 @@ class Repository:
                             if row_contains_all(row, tokens)
                         ]
                     result_mode = "vector" if mode == "vector" else "hybrid"
-        elif mode == "hybrid":
+        elif mode == "hybrid" and as_of_value is None:
             degraded = True
             reason = "no embedding backend configured; returning lexical results"
 
         total: int | None = None
         if result_mode == "lexical":
-            total = lexical_count(
-                conn,
-                query,
-                namespace_ids,
-                now=now,
-                kinds=kinds,
-                tags=clean_tag_list,
-                retention=retention,
-                match=match,
-            )
+            if as_of_value is not None:
+                total = as_of_count(
+                    conn,
+                    query,
+                    namespace_ids,
+                    at=as_of_value,
+                    kinds=kinds,
+                    tags=clean_tag_list,
+                    retention=retention,
+                    match=match,
+                )
+            else:
+                total = lexical_count(
+                    conn,
+                    query,
+                    namespace_ids,
+                    now=now,
+                    kinds=kinds,
+                    tags=clean_tag_list,
+                    retention=retention,
+                    match=match,
+                )
             page_rows = lexical_rows[offset : offset + limit]
             scores = []
             for position, row in enumerate(page_rows, start=offset):
@@ -1112,7 +1157,11 @@ class Repository:
                 score *= 1.0 + min(int(row["access_count"]), 10) * 0.001
                 scores.append(score)
             cards = self._cards(
-                conn, page_rows, content_limit=max_chars, scores=scores
+                conn,
+                page_rows,
+                content_limit=max_chars,
+                scores=scores,
+                at=as_of_value,
             )
             used_rows = page_rows
             fetched = len(lexical_rows)
@@ -1146,6 +1195,7 @@ class Repository:
             match=match,  # type: ignore[arg-type]
             offset=offset,
             total=total,
+            as_of=as_of_value,
             has_more=has_more,
             next_offset=next_offset,
             degraded=degraded,
