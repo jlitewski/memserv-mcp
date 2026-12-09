@@ -1,8 +1,9 @@
 """Lexical retrieval over the FTS5 index.
 
-Vector/hybrid fusion arrives with the embeddings milestone; v0.1.0 is
-lexical-only. Queries are rebuilt into quoted terms so punctuation and FTS
-operators in agent input can never produce a syntax error.
+Queries are rebuilt into quoted terms so punctuation and FTS operators in agent
+input can never produce a syntax error. Terms are Unicode-aware: accented Latin
+text is passed through (unicode61 folds diacritics), and CJK runs get a prefix
+operator because unicode61 keeps a CJK run as a single token.
 """
 
 from __future__ import annotations
@@ -14,17 +15,32 @@ from datetime import datetime, timezone
 
 from . import vector
 
-_TOKEN_RE = re.compile(r"[0-9A-Za-z_]+")
+_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+_CJK_RE = re.compile(
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]"
+)
 
 
 def build_fts_query(query: str) -> str:
     """Turn arbitrary text into a safe FTS5 MATCH expression (OR of terms)."""
-    tokens = _TOKEN_RE.findall(query)
+    tokens = [
+        token
+        for token in _TOKEN_RE.findall(query)
+        if any(character.isalnum() for character in token)
+    ]
     if not tokens:
         raise ValueError(
             "query contains no searchable terms; use timeline or prime for listings"
         )
-    return " OR ".join('"{}"'.format(token.replace('"', '""')) for token in tokens)
+    terms: list[str] = []
+    for token in tokens:
+        quoted = '"{}"'.format(token.replace('"', '""'))
+        if _CJK_RE.search(token):
+            # unicode61 indexes a contiguous CJK run as one token; prefix
+            # matching finds "日本語のメモです" from "日本語".
+            quoted += "*"
+        terms.append(quoted)
+    return " OR ".join(terms)
 
 
 def _placeholders(count: int) -> str:

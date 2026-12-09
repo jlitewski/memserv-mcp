@@ -56,6 +56,14 @@ working directory for `.git`, `pyproject.toml`, `package.json`, or
 | `link` / `unlink` / `related` | typed graph edges |
 | `stats` | counts and active capabilities |
 
+### Recall
+
+`recall` uses FTS5 by default and is Unicode-aware: `café` and `cafe` match the
+same memory, and a CJK prefix such as `日本語` matches a longer run such as
+`日本語のメモです`. Infix CJK matching (a substring that is not a prefix) needs a
+future trigram index. Terms are ORed; punctuation and FTS operators are quoted,
+never evaluated.
+
 ### Keyed slots
 
 ```json
@@ -66,6 +74,10 @@ One live value per `(namespace, retention, slot_key)`. A second write returns a
 conflict by default; pass `on_conflict="replace"` to supersede the old value or
 `"ignore"` to keep it. Superseded rows become tombstones and disappear from
 search.
+
+A live content hash is also unique within a namespace and retention, so writing
+identical text under a different slot supersedes the earlier row rather than
+creating a second live copy.
 
 ### Working memory
 

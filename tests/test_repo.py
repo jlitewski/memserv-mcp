@@ -89,6 +89,52 @@ def test_same_slot_and_content_dedupes_instead_of_conflicting(repo: Repository) 
     assert second.uid == first.uid
 
 
+def test_slot_write_over_existing_identical_content_creates_the_slot(
+    repo: Repository,
+) -> None:
+    plain = write(repo, "identical body")
+    slotted = write(
+        repo,
+        "identical body",
+        slot_key="repo.identical",
+        on_conflict="replace",
+    )
+
+    assert slotted.stored is True
+    assert slotted.deduplicated is False
+    assert slotted.uid != plain.uid
+    assert slotted.slot_key == "repo.identical"
+    assert repo.get_by_key("repo.identical").count == 1
+
+    old = repo.get_memory(plain.uid)
+    assert old is not None
+    assert old.deleted is True
+    assert old.delete_reason == "superseded"
+
+
+def test_slot_write_supersedes_slotless_duplicate_and_old_slot_value(
+    repo: Repository,
+) -> None:
+    slot_owner = write(repo, "old slot value", slot_key="repo.value")
+    duplicate = write(repo, "shared body")
+    written = write(
+        repo,
+        "shared body",
+        slot_key="repo.value",
+        on_conflict="replace",
+    )
+
+    assert written.stored is True
+    assert written.slot_key == "repo.value"
+    assert written.superseded is not None
+    assert repo.get_by_key("repo.value").count == 1
+    assert repo.get_by_key("repo.value").memories[0].uid == written.uid
+
+    for uid in (slot_owner.uid, duplicate.uid):
+        card = repo.get_memory(uid)
+        assert card is not None and card.deleted is True
+
+
 def test_ephemeral_retention_is_separate_and_filtered(repo: Repository) -> None:
     durable = write(repo, "durable note", slot_key="note")
     ephemeral = write(
@@ -184,6 +230,48 @@ def test_batch_write_and_atomic_rollback(repo: Repository) -> None:
     )
     assert non_atomic.stored_count == 2
     assert repo.recall("new fact").count == 2
+
+
+def test_atomic_abort_does_not_report_phantom_stored_items(repo: Repository) -> None:
+    write(repo, "slot owner", slot_key="slot.one")
+
+    batch = repo.memorize_many(
+        [
+            MemorizeItem(content="would have been written"),
+            MemorizeItem(content="conflict", slot_key="slot.one"),
+        ],
+        atomic=True,
+    )
+
+    assert batch.aborted is True
+    assert batch.stored_count == 0
+    rolled_back = batch.items[0]
+    assert rolled_back.stored is False
+    assert rolled_back.uid is None
+    assert "aborted" in (rolled_back.reason or "")
+    assert batch.items[1].conflict is not None
+    assert repo.recall("would have been written").count == 0
+
+
+def test_atomic_abort_keeps_existing_dedupe_results_truthful(
+    repo: Repository,
+) -> None:
+    existing = write(repo, "already here")
+    write(repo, "slot owner", slot_key="slot.one")
+
+    batch = repo.memorize_many(
+        [
+            MemorizeItem(content="already here"),
+            MemorizeItem(content="conflict", slot_key="slot.one"),
+        ],
+        atomic=True,
+    )
+
+    assert batch.aborted is True
+    first = batch.items[0]
+    assert first.stored is True
+    assert first.deduplicated is True
+    assert first.uid == existing.uid
 
 
 def test_graph_edges(repo: Repository) -> None:

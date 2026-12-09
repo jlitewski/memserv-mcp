@@ -20,6 +20,22 @@ def test_build_fts_query_neutralizes_syntax() -> None:
         build_fts_query("!!! ???")
 
 
+def test_build_fts_query_keeps_unicode_terms() -> None:
+    assert build_fts_query("café") == '"café"'
+    assert build_fts_query("Zürich naive") == '"Zürich" OR "naive"'
+    # unicode61 keeps a CJK run as one token, so allow prefix matches.
+    assert build_fts_query("日本語") == '"日本語"*'
+
+
+def test_recall_matches_accented_and_cjk_queries(repo: Repository) -> None:
+    write(repo, "Café opens at 8am in Zürich")
+    assert repo.recall("café").count == 1
+    assert repo.recall("Zürich").count == 1
+
+    write(repo, "日本語のメモです")
+    assert repo.recall("日本語").count == 1
+
+
 def test_punctuation_heavy_query_does_not_raise(repo: Repository) -> None:
     write(repo, "Embeddings use BAAI/bge-small-en-v1.5 on CPU.")
     result = repo.recall("what about BAAI/bge-small-en-v1.5?")

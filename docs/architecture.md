@@ -77,13 +77,14 @@ writes evaluate policies first and commit all-or-nothing when `atomic=true`.
 
 ## Retrieval
 
-- Lexical: tokenized quoted terms joined by OR, bm25 ordering, live/expiry/
-  namespace/kind/tag/retention filters.
+- Lexical: Unicode-aware quoted terms joined by OR (CJK tokens are
+  prefix-matched), bm25 ordering, live/expiry/namespace/kind/tag/retention
+  filters.
 - Vector: one KNN per namespace partition, merged by cosine distance.
 - Hybrid: Reciprocal Rank Fusion over lexical and vector ranks, with an
   importance/recency boost and a trust/flag penalty.
 - `auto` uses hybrid when embeddings are active; otherwise lexical.
-- Access counts add at most 10% and are capped.
+- Access counts add at most 1% and are capped.
 - `prime` builds a balanced digest across preferences, slotted conventions,
   facts, plans, warnings, and recent work within a token budget.
 

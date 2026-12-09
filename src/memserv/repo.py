@@ -93,6 +93,32 @@ class _BatchAbort(Exception):
         self.results = results
 
 
+def _rolled_back_results(results: Sequence[WriteResult]) -> list[WriteResult]:
+    """Describe an atomic rollback honestly.
+
+    Newly written rows are reported as not stored and lose their uids; only
+    replays/dedupes, which point at pre-existing rows, stay stored.
+    """
+    cleaned: list[WriteResult] = []
+    for result in results:
+        if result.stored and not result.replayed and not result.deduplicated:
+            cleaned.append(
+                result.model_copy(
+                    update={
+                        "stored": False,
+                        "uid": None,
+                        "superseded": None,
+                        "reason": (
+                            "atomic batch aborted; no changes were committed"
+                        ),
+                    }
+                )
+            )
+        else:
+            cleaned.append(result)
+    return cleaned
+
+
 class Repository:
     def __init__(
         self,
@@ -551,7 +577,7 @@ class Repository:
                     raise _BatchAbort(results)
         except _BatchAbort as abort:
             return BatchWriteResult(
-                items=abort.results,
+                items=_rolled_back_results(abort.results),
                 stored_count=0,
                 atomic=True,
                 aborted=True,
@@ -613,7 +639,7 @@ class Repository:
                     deduplicated=True,
                 )
 
-        if not item.force:
+        if not item.force and not item.slot_key:
             duplicate = self._live_row(
                 conn,
                 "m.namespace_id = ? AND m.retention = ? AND m.content_hash = ? "
@@ -781,10 +807,10 @@ class Repository:
         )
         swept_ids = [target_id for target_id, _ in swept]
 
-        if item.force:
-            # force skips the dedupe short-circuit, but the live unique hash
-            # index still permits only one row per hash: supersede any live
-            # duplicate so the fresh row can be stored.
+        if item.force or item.slot_key:
+            # A slot request must land in the requested slot. The live unique
+            # hash index still permits only one row per hash, so supersede any
+            # live duplicate (force also skips the dedupe short-circuit).
             dupes = conn.execute(
                 "SELECT id, uid FROM memories WHERE namespace_id = ? "
                 "AND retention = ? AND content_hash = ? AND deleted_at IS NULL",

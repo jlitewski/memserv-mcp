@@ -39,6 +39,14 @@ The first working core, built milestone by milestone.
 - This repository is stdio-only; no HTTP transport or container packaging.
 
 ### Fixed
+- `recall` is Unicode-aware: accented Latin queries match with or without
+  diacritics, CJK prefix queries match a longer run, and a pure-CJK query no
+  longer errors as “no searchable terms.”
+- A `slot_key` write now honors the requested slot when identical content
+  already exists slotless; the duplicate is superseded instead of silently
+  returning its uid and skipping the slot.
+- Atomic batch aborts no longer report rolled-back items as `stored` with uids
+  that do not exist; pre-existing dedupe/replay results stay truthful.
 - Expired-but-unpurged rows no longer block slot writes, satisfy content-hash
   dedupe, or crash `memorize`/`update_memory` with unique-index violations;
   they are tombstoned (`delete_reason='expired'`) when a new write collides.
