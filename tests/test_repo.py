@@ -297,7 +297,7 @@ def test_stats(repo: Repository) -> None:
 
     stats = repo.stats()
     assert stats.version == "0.1.0"
-    assert stats.schema_version == 1
+    assert stats.schema_version == 2
     assert stats.live == 1
     assert stats.tombstoned == 1
     assert stats.ephemeral_live == 1
@@ -343,8 +343,8 @@ def test_stats_empty_namespace_has_zero_counts(repo: Repository) -> None:
 
 
 def test_init_is_idempotent(repo: Repository) -> None:
-    assert repo.init() == 1
-    assert repo.init() == 1
+    assert repo.init() == 2
+    assert repo.init() == 2
 
 
 def test_expired_slot_and_content_can_be_rewritten(repo: Repository) -> None:

@@ -28,6 +28,7 @@ from .models import (
     AuditResult,
     BatchWriteResult,
     ConsolidationResult,
+    FeedbackResult,
     ForgetResult,
     LinkResult,
     MemorizeItem,
@@ -67,6 +68,18 @@ from .search import (
 )
 
 PREVIEW_CHARS = 500
+FEEDBACK_WEIGHT = 0.08
+
+
+def feedback_query_key(query: str) -> str:
+    """Normalise a query so feedback survives case and whitespace differences."""
+    return " ".join(query.split()).casefold()
+
+
+def feedback_boost(useful: int, not_useful: int) -> float:
+    """A bounded multiplier: saturates so frequent exposure cannot dominate."""
+    net = useful - not_useful
+    return 1.0 + FEEDBACK_WEIGHT * math.tanh(net / 2.0)
 
 
 # --------------------------------------------------------------------------- time
@@ -1148,14 +1161,24 @@ class Repository:
                     retention=retention,
                     match=match,
                 )
-            page_rows = lexical_rows[offset : offset + limit]
-            scores = []
-            for position, row in enumerate(page_rows, start=offset):
+            boosts = (
+                {}
+                if as_of_value is not None
+                else self._feedback_boosts(conn, lexical_rows, query)
+            )
+            scored: list[tuple[sqlite3.Row, float]] = []
+            for position, row in enumerate(lexical_rows):
                 score = 1.0 / (60 + position + 1)
                 if row["flagged"] or row["trust"] == "external":
                     score *= 0.8
                 score *= 1.0 + min(int(row["access_count"]), 10) * 0.001
-                scores.append(score)
+                score *= boosts.get(int(row["id"]), 1.0)
+                scored.append((row, score))
+            scored.sort(key=lambda pair: (pair[1], int(pair[0]["id"])))
+            scored.reverse()
+            page_scored = scored[offset : offset + limit]
+            page_rows = [row for row, _ in page_scored]
+            scores = [score for _, score in page_scored]
             cards = self._cards(
                 conn,
                 page_rows,
@@ -1167,7 +1190,15 @@ class Repository:
             fetched = len(lexical_rows)
         else:
             fused = rrf_fuse(lexical_rows, vector_rows)
-            page_fused = fused[offset : offset + limit]
+            boosts = self._feedback_boosts(
+                conn, [row for row, _ in fused], query
+            )
+            boosted = [
+                (row, score * boosts.get(int(row["id"]), 1.0))
+                for row, score in fused
+            ]
+            boosted.sort(key=lambda pair: pair[1], reverse=True)
+            page_fused = boosted[offset : offset + limit]
             used_rows = [row for row, _ in page_fused]
             scores = [score for _, score in page_fused]
             cards = self._cards(
@@ -1485,6 +1516,68 @@ class Repository:
         except sqlite3.Error:
             # Ranking telemetry must never fail a recall.
             pass
+
+    # -- feedback ----------------------------------------------------------
+
+    def record_feedback(self, uid: str, query: str, useful: bool) -> FeedbackResult:
+        """Record whether a recalled memory helped for a specific query."""
+        key = feedback_query_key(query)
+        if not key:
+            raise ValueError("query must not be empty")
+        now = now_iso()
+        with self._write() as conn:
+            row = self._fetch_uid(conn, uid)
+            if (
+                row is None
+                or row["deleted_at"] is not None
+                or (row["expires_at"] is not None and row["expires_at"] <= now)
+            ):
+                raise MemoryNotFoundError(f"no live memory with uid {uid}")
+            conn.execute(
+                "INSERT INTO memory_feedback(memory_id, query, useful, created_at) "
+                "VALUES(?,?,?,?)",
+                (int(row["id"]), key, 1 if useful else 0, now),
+            )
+            counts = conn.execute(
+                "SELECT "
+                "SUM(CASE WHEN useful = 1 THEN 1 ELSE 0 END) AS useful, "
+                "SUM(CASE WHEN useful = 0 THEN 1 ELSE 0 END) AS not_useful "
+                "FROM memory_feedback WHERE memory_id = ? AND query = ?",
+                (int(row["id"]), key),
+            ).fetchone()
+        useful_count = int(counts["useful"] or 0)
+        not_useful_count = int(counts["not_useful"] or 0)
+        return FeedbackResult(
+            uid=uid,
+            query=key,
+            useful=useful,
+            useful_count=useful_count,
+            not_useful_count=not_useful_count,
+            boost=feedback_boost(useful_count, not_useful_count),
+        )
+
+    def _feedback_boosts(
+        self, conn: sqlite3.Connection, rows: Sequence[sqlite3.Row], query: str
+    ) -> dict[int, float]:
+        key = feedback_query_key(query)
+        ids = [int(row["id"]) for row in rows]
+        if not key or not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        result: dict[int, float] = {}
+        for row in conn.execute(
+            "SELECT memory_id, "
+            "SUM(CASE WHEN useful = 1 THEN 1 ELSE 0 END) AS useful, "
+            "SUM(CASE WHEN useful = 0 THEN 1 ELSE 0 END) AS not_useful "
+            "FROM memory_feedback "
+            f"WHERE query = ? AND memory_id IN ({placeholders}) "
+            "GROUP BY memory_id",
+            [key, *ids],
+        ):
+            result[int(row["memory_id"])] = feedback_boost(
+                int(row["useful"] or 0), int(row["not_useful"] or 0)
+            )
+        return result
 
     def get_memory(self, uid: str) -> MemoryCard | None:
         conn = self.connection()

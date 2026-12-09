@@ -24,6 +24,7 @@ def test_server_exposes_core_tools(repo: Repository) -> None:
         "timeline",
         "prime",
         "related",
+        "feedback",
         "link",
         "unlink",
         "check_memory",
@@ -124,6 +125,33 @@ def test_tool_schemas_expose_unit_bounds(repo: Repository) -> None:
     )
     assert number["minimum"] == 0.0
     assert number["maximum"] == 1.0
+
+
+def test_feedback_tool_records_a_signal(repo: Repository) -> None:
+    server = build_server(repo)
+    stored = asyncio.run(
+        server.call_tool("memorize", {"content": "alpha beta"})
+    )
+    uid = stored.structured_content["uid"]
+
+    result = asyncio.run(
+        server.call_tool(
+            "feedback", {"uid": uid, "query": "alpha", "useful": True}
+        )
+    )
+    payload = result.structured_content
+    assert payload["useful"] is True
+    assert payload["useful_count"] == 1
+    assert payload["boost"] > 1.0
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="no live memory with uid NOPE"):
+        asyncio.run(
+            server.call_tool(
+                "feedback", {"uid": "NOPE", "query": "alpha", "useful": False}
+            )
+        )
 
 
 def test_reindex_requires_a_backend(repo: Repository) -> None:

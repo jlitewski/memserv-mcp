@@ -54,6 +54,7 @@ def seed(repo: Repository) -> dict[str, str]:
 
     session = write(repo, "session-scoped migration note", session_id="sess-1")
     ids["session"] = session.uid
+    repo.record_feedback(ids["fact"], "deploy region", True)
     return ids
 
 
@@ -68,6 +69,7 @@ def test_archive_roundtrip_preserves_records(tmp_path: Path, project: Path) -> N
     assert archive["counts"]["memories"] == 7
     assert archive["counts"]["edges"] == 1
     assert archive["counts"]["sessions"] == 1
+    assert archive["counts"]["feedback"] == 1
 
     dest = Repository(tmp_path / "dest.db", project_root=project)
     dest.init()
@@ -78,6 +80,7 @@ def test_archive_roundtrip_preserves_records(tmp_path: Path, project: Path) -> N
         assert result.conflicts == []
         assert result.edges == 1
         assert result.sessions == 1
+        assert result.feedback == 1
 
         fact = dest.get_memory(ids["fact"])
         assert fact is not None
@@ -121,6 +124,7 @@ def test_archive_roundtrip_preserves_records(tmp_path: Path, project: Path) -> N
         again = import_archive(dest, archive)
         assert again.imported == 0
         assert again.skipped == 7
+        assert again.feedback == 0
         assert dest.stats().live == 5
     finally:
         dest.close()

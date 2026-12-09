@@ -306,6 +306,15 @@ class RelatedResult(BaseModel):
     count: int
 
 
+class FeedbackResult(BaseModel):
+    uid: str
+    query: str
+    useful: bool
+    useful_count: int
+    not_useful_count: int
+    boost: float
+
+
 class NamespaceStats(BaseModel):
     name: str
     path: str | None

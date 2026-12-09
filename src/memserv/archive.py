@@ -26,6 +26,7 @@ class ImportResult(BaseModel):
     tags: int
     edges: int
     sessions: int
+    feedback: int = 0
 
 
 def _namespace_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -56,7 +57,14 @@ def export_archive(repo: Repository, *, scope: str = "all") -> dict[str, Any]:
             "tags": [],
             "edges": [],
             "sessions": [],
-            "counts": {"memories": 0, "tags": 0, "edges": 0, "sessions": 0},
+            "feedback": [],
+            "counts": {
+                "memories": 0,
+                "tags": 0,
+                "edges": 0,
+                "sessions": 0,
+                "feedback": 0,
+            },
         }
 
     placeholders = ",".join("?" for _ in namespace_ids)
@@ -136,6 +144,26 @@ def export_archive(repo: Repository, *, scope: str = "all") -> dict[str, Any]:
             }
         )
 
+    feedback: list[dict[str, Any]] = []
+    if memory_ids:
+        mem_placeholders = ",".join("?" for _ in memory_ids)
+        feedback = [
+            {
+                "memory_uid": row["uid"],
+                "query": row["query"],
+                "useful": bool(row["useful"]),
+                "created_at": row["created_at"],
+            }
+            for row in conn.execute(
+                "SELECT m.uid, f.query, f.useful, f.created_at "
+                "FROM memory_feedback f "
+                "JOIN memories m ON m.id = f.memory_id "
+                f"WHERE f.memory_id IN ({mem_placeholders}) "
+                "ORDER BY f.id",
+                memory_ids,
+            )
+        ]
+
     exported_memories = []
     for row in memories:
         exported_memories.append(
@@ -179,11 +207,13 @@ def export_archive(repo: Repository, *, scope: str = "all") -> dict[str, Any]:
         "tags": tags,
         "edges": edges,
         "sessions": sessions,
+        "feedback": feedback,
         "counts": {
             "memories": len(exported_memories),
             "tags": len(tags),
             "edges": len(edges),
             "sessions": len(sessions),
+            "feedback": len(feedback),
         },
     }
 
@@ -255,9 +285,17 @@ def import_archive(repo: Repository, payload: dict[str, Any]) -> ImportResult:
     tag_items = payload.get("tags") or []
     edge_items = payload.get("edges") or []
     session_items = payload.get("sessions") or []
+    feedback_items = payload.get("feedback") or []
     if not all(
         isinstance(value, list)
-        for value in (namespaces, memories, tag_items, edge_items, session_items)
+        for value in (
+            namespaces,
+            memories,
+            tag_items,
+            edge_items,
+            session_items,
+            feedback_items,
+        )
     ):
         raise ValueError("archive sections must be lists")
 
@@ -276,6 +314,7 @@ def import_archive(repo: Repository, payload: dict[str, Any]) -> ImportResult:
     tags_written = 0
     edges_written = 0
     sessions_written = 0
+    feedback_written = 0
 
     with repo._write() as conn:
         namespace_ids: dict[tuple[str, str | None], int] = {}
@@ -432,6 +471,34 @@ def import_archive(repo: Repository, payload: dict[str, Any]) -> ImportResult:
             )
             sessions_written += max(0, cursor.rowcount)
 
+        # Feedback belongs to rows imported in this run, which keeps a repeated
+        # import from duplicating the event log.
+        for item in feedback_items:
+            if not isinstance(item, dict):
+                continue
+            memory_uid = item.get("memory_uid")
+            query = item.get("query")
+            created_at = item.get("created_at")
+            if (
+                not isinstance(memory_uid, str)
+                or memory_uid not in imported_ids
+                or not isinstance(query, str)
+                or not query
+                or not isinstance(created_at, str)
+            ):
+                continue
+            conn.execute(
+                "INSERT INTO memory_feedback(memory_id, query, useful, created_at) "
+                "VALUES(?,?,?,?)",
+                (
+                    imported_ids[memory_uid],
+                    query,
+                    1 if item.get("useful") else 0,
+                    created_at,
+                ),
+            )
+            feedback_written += 1
+
     return ImportResult(
         imported=imported,
         skipped=skipped,
@@ -439,4 +506,5 @@ def import_archive(repo: Repository, payload: dict[str, Any]) -> ImportResult:
         tags=tags_written,
         edges=edges_written,
         sessions=sessions_written,
+        feedback=feedback_written,
     )

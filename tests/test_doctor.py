@@ -37,7 +37,7 @@ def test_doctor_healthy_initialized_database(tmp_path: Path, project: Path) -> N
     result = run_doctor(settings(tmp_path, project))
 
     assert result.ok is True
-    assert result.schema_version == 1
+    assert result.schema_version == 2
     assert statuses(result)["database"] == "ok"
     assert statuses(result)["schema"] == "ok"
     assert statuses(result)["fts_index"] == "ok"
