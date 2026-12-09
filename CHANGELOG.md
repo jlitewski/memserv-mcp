@@ -24,6 +24,8 @@
   text evaluated with different metadata no longer reuses the wrong verdict.
 - `policy_ver` and the verdict cache now include the decision endpoint and
   systemone thresholds, so changing them invalidates audit/cache state.
+- Chunked systemone evaluation now lets a confident deny outrank an earlier
+  low-confidence chunk instead of failing open before the deny is scored.
 
 ## 0.1.1
 
