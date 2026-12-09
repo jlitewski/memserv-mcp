@@ -47,29 +47,20 @@ def _placeholders(count: int) -> str:
     return ",".join("?" for _ in range(count))
 
 
-def lexical_search(
-    conn: sqlite3.Connection,
-    query: str,
+def _base_filters(
     namespace_ids: list[int],
     *,
     now: str,
-    kinds: list[str] | None = None,
-    tags: list[str] | None = None,
-    retention: str = "durable",
-    limit: int = 10,
-) -> list[sqlite3.Row]:
-    """Return live memory rows ranked by bm25 (best first)."""
-    if not namespace_ids:
-        return []
-    match = build_fts_query(query)
-
+    kinds: list[str] | None,
+    tags: list[str] | None,
+    retention: str,
+) -> tuple[list[str], list[object]]:
     clauses = [
-        "memories_fts MATCH ?",
         "m.deleted_at IS NULL",
         "(m.expires_at IS NULL OR m.expires_at > ?)",
         f"m.namespace_id IN ({_placeholders(len(namespace_ids))})",
     ]
-    params: list[object] = [match, now, *namespace_ids]
+    params: list[object] = [now, *namespace_ids]
 
     if retention != "any":
         clauses.append("m.retention = ?")
@@ -87,18 +78,108 @@ def lexical_search(
             f"WHERE t.name IN ({_placeholders(len(tags))}))"
         )
         params.extend(tags)
+    return clauses, params
 
-    params.append(limit)
+
+def _cjk_tokens(query: str) -> list[str]:
+    return [
+        token
+        for token in _TOKEN_RE.findall(query)
+        if _CJK_RE.search(token) and any(character.isalnum() for character in token)
+    ]
+
+
+def _like_pattern(token: str) -> str:
+    escaped = (
+        token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    )
+    return f"%{escaped}%"
+
+
+def _cjk_infix_search(
+    conn: sqlite3.Connection,
+    tokens: list[str],
+    clauses: list[str],
+    params: list[object],
+    exclude_ids: list[int],
+    limit: int,
+) -> list[sqlite3.Row]:
+    """Bounded substring fallback for CJK, which unicode61 indexes as one token."""
+    if limit < 1 or not tokens:
+        return []
+    matches = []
+    like_params: list[object] = []
+    for token in tokens:
+        pattern = _like_pattern(token)
+        matches.append(
+            "(m.content LIKE ? ESCAPE '\\' OR m.summary LIKE ? ESCAPE '\\')"
+        )
+        like_params.extend([pattern, pattern])
+
+    where = [*clauses, "(" + " OR ".join(matches) + ")"]
+    query_params: list[object] = [*params, *like_params]
+    if exclude_ids:
+        where.append(f"m.id NOT IN ({_placeholders(len(exclude_ids))})")
+        query_params.extend(exclude_ids)
+    query_params.append(limit)
+    sql = (
+        "SELECT m.*, n.name AS namespace_name FROM memories m "
+        "JOIN namespaces n ON n.id = m.namespace_id "
+        "WHERE " + " AND ".join(where) + " "
+        "ORDER BY m.importance DESC, m.created_at DESC, m.id DESC LIMIT ?"
+    )
+    return list(conn.execute(sql, query_params))
+
+
+def lexical_search(
+    conn: sqlite3.Connection,
+    query: str,
+    namespace_ids: list[int],
+    *,
+    now: str,
+    kinds: list[str] | None = None,
+    tags: list[str] | None = None,
+    retention: str = "durable",
+    limit: int = 10,
+) -> list[sqlite3.Row]:
+    """Return live memory rows ranked by bm25 (best first)."""
+    if not namespace_ids:
+        return []
+    match = build_fts_query(query)
+
+    clauses, params = _base_filters(
+        namespace_ids,
+        now=now,
+        kinds=kinds,
+        tags=tags,
+        retention=retention,
+    )
     sql = (
         "SELECT m.*, n.name AS namespace_name, bm25(memories_fts) AS rank "
         "FROM memories_fts "
         "JOIN memories m ON m.id = memories_fts.rowid "
         "JOIN namespaces n ON n.id = m.namespace_id "
-        "WHERE " + " AND ".join(clauses) + " "
+        "WHERE " + " AND ".join(["memories_fts MATCH ?", *clauses]) + " "
         "ORDER BY rank ASC, m.created_at DESC "
         "LIMIT ?"
     )
-    return list(conn.execute(sql, params))
+    rows = list(conn.execute(sql, [match, *params, limit]))
+
+    # CJK has no word boundaries, so unicode61 stores a whole run as one token.
+    # Fill the remaining result budget with a bounded substring scan.
+    cjk = _cjk_tokens(query)
+    if cjk and len(rows) < limit:
+        rows.extend(
+            _cjk_infix_search(
+                conn,
+                cjk,
+                clauses,
+                params,
+                [int(row["id"]) for row in rows],
+                limit - len(rows),
+            )
+        )
+    return rows
 
 
 def vector_search(

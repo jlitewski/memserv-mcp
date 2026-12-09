@@ -39,6 +39,8 @@ The first working core, built milestone by milestone.
 - This repository is stdio-only; no HTTP transport or container packaging.
 
 ### Fixed
+- CJK infix queries (for example `メモ` inside `日本語のメモです`) now match via
+  a bounded substring fallback instead of returning nothing.
 - A wrong `MEMSERV_EMBED_DIM` is now reported as a configuration error in
   `stats`, `serve`, and `reindex` with the fix (change or remove the variable)
   instead of suggesting a reindex that would fail the same way.

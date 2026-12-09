@@ -78,8 +78,8 @@ writes evaluate policies first and commit all-or-nothing when `atomic=true`.
 ## Retrieval
 
 - Lexical: Unicode-aware quoted terms joined by OR (CJK tokens are
-  prefix-matched), bm25 ordering, live/expiry/namespace/kind/tag/retention
-  filters.
+  prefix-matched, with a bounded substring fallback for infix), bm25 ordering,
+  live/expiry/namespace/kind/tag/retention filters.
 - Vector: one KNN per namespace partition, merged by cosine distance.
 - Hybrid: Reciprocal Rank Fusion over lexical and vector ranks, with an
   importance/recency boost and a trust/flag penalty.

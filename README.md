@@ -60,9 +60,9 @@ working directory for `.git`, `pyproject.toml`, `package.json`, or
 
 `recall` uses FTS5 by default and is Unicode-aware: `café` and `cafe` match the
 same memory, and a CJK prefix such as `日本語` matches a longer run such as
-`日本語のメモです`. Infix CJK matching (a substring that is not a prefix) needs a
-future trigram index. Terms are ORed; punctuation and FTS operators are quoted,
-never evaluated.
+`日本語のメモです`. Because unicode61 stores a contiguous CJK run as one token,
+infix CJK queries (`メモ`) are filled by a bounded substring fallback. Terms are
+ORed; punctuation and FTS operators are quoted, never evaluated.
 
 ### Keyed slots
 

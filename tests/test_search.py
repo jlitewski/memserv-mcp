@@ -36,6 +36,21 @@ def test_recall_matches_accented_and_cjk_queries(repo: Repository) -> None:
     assert repo.recall("日本語").count == 1
 
 
+def test_recall_matches_cjk_infix_and_respects_filters(repo: Repository) -> None:
+    target = write(repo, "日本語のメモです", tags=["jp"])
+    write(repo, "別のノート", tags=["other"])
+
+    found = repo.recall("メモ")
+    assert [card.uid for card in found.memories] == [target.uid]
+
+    # Infix, not just a prefix of the stored run.
+    assert repo.recall("本語の").count == 1
+    assert repo.recall("メモ", tags=["jp"]).count == 1
+    assert repo.recall("メモ", tags=["other"]).count == 0
+    assert repo.recall("メモ", kinds=["fact"]).count == 1
+    assert repo.recall("メモ", kinds=["plan"]).count == 0
+
+
 def test_punctuation_heavy_query_does_not_raise(repo: Repository) -> None:
     write(repo, "Embeddings use BAAI/bge-small-en-v1.5 on CPU.")
     result = repo.recall("what about BAAI/bge-small-en-v1.5?")
