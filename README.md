@@ -40,7 +40,13 @@ no model downloads, no vector index.
 memserv                 # serve MCP over stdio
 memserv --db ./memory.db --project-root . serve
 memserv stats           # JSON summary of namespaces, counts, capabilities
+memserv doctor          # read-only health checks; exit 1 on failure
+memserv reindex         # drop and rebuild the vector index
 ```
+
+`doctor` checks configuration, database integrity, schema version, the FTS
+index, rules parsing, policy/embedding state, vectors, and optional-import
+hygiene without migrating, downloading a model, or calling a backend.
 
 Point an MCP host at the `memserv` executable (stdio transport).
 

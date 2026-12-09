@@ -57,6 +57,11 @@ def _migration_files() -> list[tuple[int, Path]]:
     return files
 
 
+def latest_version() -> int:
+    """Highest migration version available to this build."""
+    return max((version for version, _ in _migration_files()), default=0)
+
+
 def migrate(conn: sqlite3.Connection) -> int:
     """Apply pending migrations in order; returns the resulting version."""
     current = schema_version(conn)

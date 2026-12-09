@@ -25,8 +25,17 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("serve", help="serve MCP over stdio (default)")
     sub.add_parser("stats", help="print a JSON capability/count summary")
+    sub.add_parser("doctor", help="run read-only health checks")
     sub.add_parser("reindex", help="drop and rebuild the vector index")
     return parser
+
+
+def _doctor(settings) -> int:
+    from .doctor import run_doctor
+
+    result = run_doctor(settings)
+    print(json.dumps(result.model_dump(mode="json"), indent=2))
+    return 0 if result.ok else 1
 
 
 def _reindex(settings) -> int:
@@ -68,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "reindex":
         return _reindex(settings)
+    if args.command == "doctor":
+        return _doctor(settings)
 
     try:
         repo = Repository.from_settings(settings)

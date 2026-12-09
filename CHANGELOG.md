@@ -34,7 +34,7 @@ The first working core, built milestone by milestone.
 
 ### Packaging and docs
 - Optional extras for local/OpenAI embeddings and decision backends
-- CLI: `serve`, `stats`, `reindex`
+- CLI: `serve`, `stats`, `doctor`, `reindex`
 - Evaluation harness under `tests/test_retrieval_eval.py`
 - CI matrix (Python 3.11–3.14), a base-install offline guard, and a
   trusted-publishing PyPI release workflow

@@ -82,6 +82,7 @@ class Ruleset:
     documents: list[RulesDocument]
     hash: str
     loaded_at: str
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def loaded(self) -> bool:
@@ -272,10 +273,12 @@ class RulesLoader:
                 for label, pattern, compiled in self._builtin_compiled
             ]
             guidelines: list[Guideline] = []
+            warnings: list[str] = []
             for document in documents:
-                file_deny, file_guidelines, _ = _parse_document(document)
+                file_deny, file_guidelines, file_warnings = _parse_document(document)
                 deny_rules.extend(file_deny)
                 guidelines.extend(file_guidelines)
+                warnings.extend(file_warnings)
 
             ruleset = Ruleset(
                 deny_rules=deny_rules,
@@ -288,6 +291,7 @@ class RulesLoader:
                     self._injection_patterns,
                 ),
                 loaded_at=_now(),
+                warnings=warnings,
             )
             self._cached = ruleset
             self._signature = signature
