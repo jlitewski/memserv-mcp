@@ -350,6 +350,20 @@ packaging is included. Releases are published from tags by GitHub Actions; see
 [`docs/releasing.md`](docs/releasing.md) for the trusted-publisher setup and
 release checklist.
 
+## Known limitations
+
+- Infix CJK recall uses a bounded `LIKE` fallback because the FTS5 tokenizer
+  stores a CJK run as one token; it is slower than pure FTS on very large
+  stores.
+- The first run with `MEMSERV_EMBED_BACKEND=local` downloads the model and
+  probes it before the MCP handshake; use a generous host startup timeout.
+- The distribution is single-user and stdio-only. There is no HTTP transport,
+  authentication layer, or concurrent multi-tenant model.
+- Archive import preserves memory rows but not vectors; the next `serve` or
+  `reindex` regenerates embeddings.
+- Expired rows are hidden immediately but physically purged at startup (or when
+  a colliding write sweeps them).
+
 ## Development
 
 ```bash
