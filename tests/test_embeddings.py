@@ -123,6 +123,28 @@ def test_local_provider_accepts_injected_model() -> None:
     assert provider.embed(["x"]) == [[0.1, 0.2]]
 
 
+def test_start_uses_a_known_dimension_without_probing(
+    tmp_path: Path, project: Path
+) -> None:
+    provider = FakeEmbeddingProvider(dim=4)
+    service = EmbeddingService(
+        db_path=tmp_path / "cold.db",
+        backend="local",
+        provider=provider,
+        model=provider.model,
+        dim=provider.dim,
+        configured_dim=provider.dim,
+    )
+    repo = Repository(tmp_path / "cold.db", project_root=project, embedding=service)
+    try:
+        repo.init()
+        assert provider.calls == 0
+        assert service.dim == 4
+        assert service.status == "unchecked"
+    finally:
+        repo.close()
+
+
 def test_worker_embeds_writes_and_stats(tmp_path: Path, project: Path) -> None:
     repo = make_repo(tmp_path, project, FakeEmbeddingProvider())
     try:

@@ -275,24 +275,21 @@ class EmbeddingService:
                 "an existing vector table has no embedding metadata"
             )
 
-        probe_dim = self._probe()
-        dim = probe_dim or self.configured_dim or self.dim
-        if dim is None and self.provider is not None:
-            dim = self.provider.declared_dim
+        # A dimension already known from configuration, the provider, or the
+        # stored metadata is enough to start. Probe synchronously only when the
+        # dimension is genuinely unknown, so the default local/OpenAI setups
+        # can finish the MCP handshake before a cold model download.
+        known_dim = self.configured_dim or self.dim
+        if known_dim is None and meta is not None and meta["dim"] is not None:
+            known_dim = int(meta["dim"])
+        probe_dim = None
+        if known_dim is None:
+            probe_dim = self._probe()
+            known_dim = probe_dim
+        dim = known_dim
         if dim is None:
             raise EmbeddingConfigError(
                 "could not determine embedding dimension; set MEMSERV_EMBED_DIM"
-            )
-        if (
-            probe_dim is None
-            and self.provider is not None
-            and self.provider.declared_dim is not None
-            and self.configured_dim is not None
-            and self.provider.declared_dim != self.configured_dim
-        ):
-            raise self._config_mismatch(
-                f"MEMSERV_EMBED_DIM={self.configured_dim} does not match the "
-                f"model's {self.provider.declared_dim} dimensions"
             )
         if self.configured_dim is not None and dim != self.configured_dim:
             raise self._config_mismatch(
@@ -336,8 +333,6 @@ class EmbeddingService:
         if self._queue.unfinished_tasks == 0:
             self._idle.set()
         self._started = True
-        if probe_dim is None:
-            self.status = "degraded"
 
     def stop(self) -> None:
         thread = self._thread

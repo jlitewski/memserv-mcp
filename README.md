@@ -355,8 +355,10 @@ release checklist.
 - Infix CJK recall uses a bounded `LIKE` fallback because the FTS5 tokenizer
   stores a CJK run as one token; it is slower than pure FTS on very large
   stores.
-- The first run with `MEMSERV_EMBED_BACKEND=local` downloads the model and
-  probes it before the MCP handshake; use a generous host startup timeout.
+- The first run with `MEMSERV_EMBED_BACKEND=local` no longer blocks the MCP
+  handshake on a model probe when the model declares its dimension; embeddings
+  load and backfill in the background. A custom model with an unknown
+  dimension still probes synchronously at startup.
 - The distribution is single-user and stdio-only. There is no HTTP transport,
   authentication layer, or concurrent multi-tenant model.
 - Archive import preserves memory rows but not vectors; the next `serve` or
