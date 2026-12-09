@@ -73,6 +73,30 @@ def iso(moment: datetime) -> str:
     )
 
 
+def parse_iso_timestamp(value: str, *, field: str = "timestamp") -> str:
+    """Parse an ISO 8601 instant and return the canonical UTC form.
+
+    Dates, offsets, and a trailing ``Z`` are accepted. Naive input is treated
+    as UTC so a bare date cannot silently compare against stored timestamps in
+    the wrong order.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be an ISO 8601 timestamp")
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError(
+            f"{field} must be an ISO 8601 timestamp, "
+            "for example 2026-12-09T12:00:00Z"
+        ) from exc
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return iso(moment)
+
+
 def normalize_content(content: str) -> str:
     """Trim outer whitespace and normalise newlines, preserving inner layout."""
     return content.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -1389,6 +1413,9 @@ class Repository:
             raise ValueError("limit must be <= 200")
         if max_chars < 1:
             raise ValueError("max_chars must be >= 1")
+        since_value = (
+            parse_iso_timestamp(since, field="since") if since is not None else None
+        )
         conn = self.connection()
         namespace_ids = self._read_scope_ids(conn, scope)
         if not namespace_ids:
@@ -1403,9 +1430,9 @@ class Repository:
         if session:
             clauses.append("m.session_id = ?")
             params.append(session)
-        if since:
+        if since_value is not None:
             clauses.append("m.created_at >= ?")
-            params.append(since)
+            params.append(since_value)
         params.append(limit)
         rows = list(
             conn.execute(

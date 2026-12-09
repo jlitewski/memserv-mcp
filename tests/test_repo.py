@@ -426,6 +426,26 @@ def test_timeline_and_related_reject_bad_limits(repo: Repository) -> None:
         repo.related(uid, limit=101)
 
 
+def test_timeline_validates_since(repo: Repository) -> None:
+    import pytest
+
+    write(repo, "a dated fact")
+
+    with pytest.raises(ValueError, match="ISO 8601"):
+        repo.timeline(since="not-a-date")
+    with pytest.raises(ValueError, match="ISO 8601"):
+        repo.timeline(since="")
+
+    assert repo.timeline(since="2000-01-01").count == 1
+    assert repo.timeline(since="2999-01-01T00:00:00Z").count == 0
+
+    created = repo.timeline().memories[0].created_at
+    assert repo.timeline(since=created).count == 1
+    # An explicit offset is normalised before the string comparison.
+    same_instant = created.replace("Z", "+00:00")
+    assert repo.timeline(since=same_instant).count == 1
+
+
 def test_link_rejects_nonfinite_weight(repo: Repository) -> None:
     import pytest
 
