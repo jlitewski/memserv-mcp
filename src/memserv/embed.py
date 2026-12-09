@@ -40,6 +40,19 @@ def _embed_text(text: str) -> str:
     return text[:MAX_EMBED_CHARS]
 
 
+def _openai_api_dimensions(settings: Settings) -> int | None:
+    """Only send the OpenAI ``dimensions`` field to the official endpoint.
+
+    MEMSERV_EMBED_DIM is primarily the local vector width. Custom
+    OpenAI-compatible servers often reject an unknown ``dimensions`` field, so
+    it is not forwarded to them.
+    """
+    base_url = settings.embed_base_url
+    if base_url and "api.openai.com" not in base_url:
+        return None
+    return settings.embed_dim
+
+
 class EmbeddingConfigError(RuntimeError):
     pass
 
@@ -121,10 +134,11 @@ class OpenAIEmbeddingProvider:
         client: object | None = None,
     ) -> None:
         if client is None:
-            if not api_key:
+            if not api_key and not base_url:
                 raise EmbeddingConfigError(
-                    "OPENAI_API_KEY is required for "
-                    "MEMSERV_EMBED_BACKEND=openai"
+                    "OPENAI_API_KEY is required for the official OpenAI "
+                    "endpoint; set MEMSERV_EMBED_BASE_URL for a keyless "
+                    "compatible server or provide a key"
                 )
             try:
                 from openai import OpenAI
@@ -134,7 +148,10 @@ class OpenAIEmbeddingProvider:
                     "MEMSERV_EMBED_BACKEND=openai; install "
                     "memserv-mcp[embeddings-openai]"
                 ) from exc
-            kwargs: dict[str, object] = {"api_key": api_key, "timeout": timeout}
+            kwargs: dict[str, object] = {
+                "api_key": api_key or "not-needed",
+                "timeout": timeout,
+            }
             if base_url:
                 kwargs["base_url"] = base_url
             client = OpenAI(**kwargs)  # type: ignore[arg-type]
@@ -245,7 +262,7 @@ class EmbeddingService:
                 model=model,
                 api_key=settings.openai_api_key,
                 base_url=settings.embed_base_url,
-                dimensions=settings.embed_dim,
+                dimensions=_openai_api_dimensions(settings),
             )
         else:
             raise EmbeddingConfigError(

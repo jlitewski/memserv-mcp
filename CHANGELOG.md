@@ -15,10 +15,15 @@
 - Startup embedding backfill now drains every pending row in
   `MEMSERV_EMBED_BACKFILL`-sized batches instead of stranding rows after the
   first batch.
+- Custom OpenAI-compatible endpoints can run without `OPENAI_API_KEY`, and
+  `MEMSERV_EMBED_DIM` is no longer forwarded as the API `dimensions` field to
+  non-OpenAI hosts.
 
 ### Fixed
 - The decision verdict cache now includes `kind` and sorted `tags`; the same
   text evaluated with different metadata no longer reuses the wrong verdict.
+- `policy_ver` and the verdict cache now include the decision endpoint and
+  systemone thresholds, so changing them invalidates audit/cache state.
 
 ## 0.1.1
 

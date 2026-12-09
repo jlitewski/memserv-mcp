@@ -67,9 +67,11 @@ class OpenAIProvider:
         client: object | None = None,
     ) -> None:
         if client is None:
-            if not api_key:
+            if not api_key and not base_url:
                 raise PolicyConfigError(
-                    "OPENAI_API_KEY is required for MEMSERV_DECISION_BACKEND=openai"
+                    "OPENAI_API_KEY is required for the official OpenAI "
+                    "endpoint; set MEMSERV_DECISION_BASE_URL for a keyless "
+                    "compatible server or provide a key"
                 )
             try:
                 from openai import OpenAI
@@ -78,12 +80,16 @@ class OpenAIProvider:
                     "the openai package is required; install "
                     "memserv-mcp[decision-openai]"
                 ) from exc
-            kwargs: dict[str, object] = {"api_key": api_key, "timeout": timeout}
+            kwargs: dict[str, object] = {
+                "api_key": api_key or "not-needed",
+                "timeout": timeout,
+            }
             if base_url:
                 kwargs["base_url"] = base_url
             client = OpenAI(**kwargs)  # type: ignore[arg-type]
         self.model = model
         self.base_url = base_url
+        self.cache_fingerprint = f"openai|{base_url or 'default'}|{model}"
         self.timeout = timeout
         self._client = client
 
@@ -124,6 +130,7 @@ class OllamaProvider:
             client = httpx.Client(base_url=host.rstrip("/"), timeout=timeout)
         self.model = model
         self.base_url = host
+        self.cache_fingerprint = f"ollama|{host.rstrip('/')}|{model}"
         self.timeout = timeout
         self._client = client
 
@@ -184,6 +191,9 @@ class SystemOneProvider:
         self.timeout = timeout
         self.min_confidence = min_confidence
         self.max_state_tokens = max_state_tokens
+        self.cache_fingerprint = (
+            f"systemone|{self.base_url}|{min_confidence}|{max_state_tokens}"
+        )
         self._client = client
 
     def _endpoint(self) -> str:
@@ -452,7 +462,10 @@ class PolicyEngine:
         return self._policy_ver(ruleset)
 
     def _policy_ver(self, ruleset: Ruleset) -> str:
-        material = f"{ruleset.hash}:{self.backend}:{self.model or ''}"
+        fingerprint = getattr(self.provider, "cache_fingerprint", "")
+        material = (
+            f"{ruleset.hash}:{self.backend}:{self.model or ''}:{fingerprint}"
+        )
         return sha256(material.encode("utf-8")).hexdigest()
 
     @property
@@ -571,8 +584,10 @@ class PolicyEngine:
                 **base,
             )
 
+        fingerprint = getattr(self.provider, "cache_fingerprint", "")
         cache_key = sha256(
-            f"{ruleset.hash}\n{self.backend}\n{self.model}\n{kind}\n"
+            f"{ruleset.hash}\n{self.backend}\n{self.model}\n{fingerprint}\n"
+            f"{kind}\n"
             f"{','.join(sorted(tag.strip().lower() for tag in tags or []))}\n"
             f"{content}".encode("utf-8")
         ).hexdigest()

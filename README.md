@@ -226,7 +226,10 @@ pip install 'memserv-mcp[embeddings-openai]'   # OpenAI text-embedding-3-small
 Set `MEMSERV_EMBED_BACKEND=local` or `openai`. For any OpenAI-compatible
 server, also set `MEMSERV_EMBED_BASE_URL` (for example a llama.cpp router
 serving `qwen3-embedding-4b` at 2560 dimensions) and `MEMSERV_EMBED_DIM` unless
-the endpoint declares its dimension. A background worker embeds writes
+the endpoint declares its dimension. A custom endpoint does not need a real
+`OPENAI_API_KEY`; the official OpenAI endpoint does. `MEMSERV_EMBED_DIM` is the
+local vector width and is not forwarded as the API `dimensions` field to
+custom servers. A background worker embeds writes
 in batches, marks rows `pending`/`inflight`/`ok`/`failed`, and drains pending
 rows in worker-sized batches of `MEMSERV_EMBED_BACKFILL` at startup (the worker
 refills until none remain). Recall modes:
@@ -304,7 +307,8 @@ pip install 'memserv-mcp[decision-ollama]'   # uses $OLLAMA_HOST
 | `OLLAMA_HOST` | `http://localhost:11434` |
 
 `openai` also accepts `MEMSERV_DECISION_BASE_URL` for any OpenAI-compatible
-chat endpoint. `systemone` targets llama.cpp's native decision endpoint:
+chat endpoint; a custom endpoint does not need a real `OPENAI_API_KEY`.
+`systemone` targets llama.cpp's native decision endpoint:
 
 ```bash
 MEMSERV_DECISION_BACKEND=systemone \

@@ -29,3 +29,20 @@ def test_display_url_redacts_credentials() -> None:
     )
     assert display_url("http://localhost:8080") == "http://localhost:8080"
     assert display_url(None) is None
+
+
+def test_custom_embedding_endpoint_does_not_forward_dimensions() -> None:
+    from memserv.config import Settings
+    from memserv.embed import _openai_api_dimensions
+
+    custom = Settings(
+        embed_dim=2560, embed_base_url="https://home.example/v1"
+    )
+    official = Settings(
+        embed_dim=1024, embed_base_url="https://api.openai.com/v1"
+    )
+    local = Settings(embed_dim=1024)
+
+    assert _openai_api_dimensions(custom) is None
+    assert _openai_api_dimensions(official) == 1024
+    assert _openai_api_dimensions(local) == 1024

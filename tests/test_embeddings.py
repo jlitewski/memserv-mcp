@@ -481,3 +481,27 @@ def test_backfills_rows_written_before_embeddings(
         assert repo.embedding.vector_rows(repo.connection()) == 1
     finally:
         repo.close()
+
+
+def test_openai_embedding_provider_allows_keyless_custom_endpoint(
+    monkeypatch,
+) -> None:
+    import sys
+    import types
+
+    fake_openai = types.ModuleType("openai")
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs) -> None:
+            self.kwargs = kwargs
+
+    fake_openai.OpenAI = FakeOpenAI
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+    provider = OpenAIEmbeddingProvider(
+        model="m", api_key=None, base_url="https://home.example/v1"
+    )
+    assert provider._client.kwargs["api_key"] == "not-needed"
+
+    with pytest.raises(EmbeddingConfigError, match="official OpenAI"):
+        OpenAIEmbeddingProvider(model="m", api_key=None)

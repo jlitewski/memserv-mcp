@@ -532,3 +532,48 @@ def test_decision_cache_separates_kind_and_tags(tmp_path: Path) -> None:
     assert first.decision == "allow" and first.source == "llm"
     assert second.decision == "deny" and second.source == "llm"
     assert third.decision == "allow" and third.source == "cache"
+
+
+def test_policy_ver_tracks_decision_fingerprint(tmp_path: Path) -> None:
+    rules_path = tmp_path / "rules.md"
+    rules_path.write_text(GUIDELINES, encoding="utf-8")
+
+    def version(min_confidence: float) -> str:
+        provider = SystemOneProvider(
+            model="kev4-decision-4b",
+            min_confidence=min_confidence,
+            client=object(),
+        )
+        engine = PolicyEngine(
+            rules_loader=RulesLoader(rules_path, None),
+            backend="systemone",
+            model=provider.model,
+            provider=provider,
+        )
+        return engine.policy_ver()
+
+    assert version(0.55) != version(0.8)
+
+
+def test_openai_decision_provider_allows_keyless_custom_endpoint(
+    monkeypatch,
+) -> None:
+    import sys
+    import types
+
+    fake_openai = types.ModuleType("openai")
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs) -> None:
+            self.kwargs = kwargs
+
+    fake_openai.OpenAI = FakeOpenAI
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+    provider = OpenAIProvider(
+        model="m", api_key=None, base_url="https://home.example/v1"
+    )
+    assert provider._client.kwargs["api_key"] == "not-needed"
+
+    with pytest.raises(PolicyConfigError, match="official OpenAI"):
+        OpenAIProvider(model="m", api_key=None)
