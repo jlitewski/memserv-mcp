@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 ### Added
 - `MEMSERV_EMBED_BASE_URL` and `MEMSERV_DECISION_BASE_URL` point the OpenAI

@@ -219,7 +219,7 @@ def test_tool_json_serializable(repo: Repository) -> None:
     server = build_server(repo)
     asyncio.run(server.call_tool("memorize", {"content": "serializable fact"}))
     result = asyncio.run(server.call_tool("stats", {}))
-    assert json.loads(json.dumps(result.structured_content))["version"] == "0.1.1"
+    assert json.loads(json.dumps(result.structured_content))["version"] == "0.1.2"
 
 
 def test_policy_tools_and_rules_resource(repo: Repository) -> None:

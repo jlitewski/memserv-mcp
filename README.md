@@ -3,7 +3,7 @@
 Agentic memory server for LLM agents, backed by SQLite and exposed over the
 Model Context Protocol (stdio).
 
-`0.1.1` is the working core: durable and ephemeral memories, project-scoped and
+`0.1.2` is the working core: durable and ephemeral memories, project-scoped and
 global namespaces, FTS5 lexical recall, optional local/OpenAI embeddings with
 hybrid RRF recall, keyed slots with explicit conflict handling, idempotent
 writes, tombstones, graph edges, a token-budgeted session digest, guided
