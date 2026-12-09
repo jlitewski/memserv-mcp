@@ -80,6 +80,52 @@ def test_tool_errors_are_actionable(repo: Repository) -> None:
         asyncio.run(server.call_tool("get_memory", {"uid": "nope"}))
 
 
+def test_tool_argument_errors_are_one_concise_line(repo: Repository) -> None:
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    server = build_server(repo)
+
+    with pytest.raises(ToolError) as importance:
+        asyncio.run(
+            server.call_tool("memorize", {"content": "x", "importance": 2})
+        )
+    text = str(importance.value)
+    assert "importance" in text
+    assert "less than or equal" in text
+    assert "errors.pydantic.dev" not in text
+    assert "\n" not in text
+
+    with pytest.raises(ToolError) as nested:
+        asyncio.run(
+            server.call_tool(
+                "memorize_many",
+                {"items": [{"content": "x", "confidence": -1}]},
+            )
+        )
+    assert "items.0.confidence" in str(nested.value)
+
+    with pytest.raises(ToolError) as related:
+        asyncio.run(server.call_tool("related", {"uid": "NOPE"}))
+    assert "no live memory with uid NOPE" in str(related.value)
+    assert "'NOPE'" not in str(related.value)
+
+
+def test_tool_schemas_expose_unit_bounds(repo: Repository) -> None:
+    server = build_server(repo)
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+
+    importance = tools["memorize"].input_schema["properties"]["importance"]
+    assert importance["minimum"] == 0.0
+    assert importance["maximum"] == 1.0
+
+    update = tools["update_memory"].input_schema["properties"]["confidence"]
+    number = next(
+        branch for branch in update["anyOf"] if branch.get("type") == "number"
+    )
+    assert number["minimum"] == 0.0
+    assert number["maximum"] == 1.0
+
+
 def test_reindex_requires_a_backend(repo: Repository) -> None:
     from mcp.server.mcpserver.exceptions import ToolError
 
@@ -114,8 +160,9 @@ def test_memory_resources(repo: Repository) -> None:
     assert memory_payload["memory"]["uid"] == uid
     assert memory_payload["memory"]["content"] == "resource-backed fact"
 
-    with pytest.raises(ResourceNotFoundError):
+    with pytest.raises(ResourceNotFoundError) as exc:
         asyncio.run(server.read_resource("memory://memory/does-not-exist"))
+    assert "memory://memory/does-not-exist" in str(exc.value)
 
 
 def test_consolidate_tool_dry_run(repo: Repository) -> None:

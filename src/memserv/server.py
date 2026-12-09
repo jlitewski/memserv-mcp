@@ -12,7 +12,7 @@ from mcp.server.mcpserver.exceptions import (
     ToolError,
 )
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from . import __version__
 from .models import (
@@ -29,6 +29,34 @@ from .models import (
 )
 from .render import card_line
 from .repo import PREVIEW_CHARS, Repository
+
+Unit = Annotated[float, Field(ge=0.0, le=1.0)]
+
+
+def _validation_message(exc: ValidationError, label: str) -> str:
+    """Summarise a Pydantic error as one actionable line."""
+    details: list[str] = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error.get("loc", ()))
+        message = str(error.get("msg", "invalid value"))
+        details.append(f"{location}: {message}" if location else message)
+    return f"invalid {label}: " + "; ".join(details)
+
+
+class MemservServer(MCPServer):
+    """MCPServer that keeps argument-validation errors to one line."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None):
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, ValidationError):
+                raise ToolError(
+                    f"Error executing tool {name}: "
+                    f"{_validation_message(cause, 'arguments')}"
+                ) from cause
+            raise
 
 INSTRUCTIONS = """\
 memserv is persistent memory for this user and project.
@@ -76,7 +104,7 @@ def _fenced(payload: dict[str, Any], cards: list[MemoryCard]) -> CallToolResult:
 
 
 def build_server(repo: Repository) -> MCPServer:
-    mcp = MCPServer(
+    mcp = MemservServer(
         "memserv",
         title="memserv",
         description="Persistent, project-scoped memory for LLM agents.",
@@ -96,8 +124,8 @@ def build_server(repo: Repository) -> MCPServer:
         kind: Kind = "fact",
         summary: str | None = None,
         tags: list[str] | None = None,
-        importance: float = 0.5,
-        confidence: float = 0.8,
+        importance: Unit = 0.5,
+        confidence: Unit = 0.8,
         ttl: str | float | None = None,
         retention: Retention = "durable",
         namespace: NamespaceSelector = "project",
@@ -140,6 +168,8 @@ def build_server(repo: Repository) -> MCPServer:
                 force=force,
             )
             return repo.memorize(item).model_dump(mode="json")
+        except ValidationError as exc:
+            raise ToolError(_validation_message(exc, "memorize")) from exc
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
 
@@ -171,8 +201,8 @@ def build_server(repo: Repository) -> MCPServer:
         uid: str,
         content: str | None = None,
         summary: str | None = None,
-        importance: float | None = None,
-        confidence: float | None = None,
+        importance: Unit | None = None,
+        confidence: Unit | None = None,
         tags: list[str] | None = None,
     ) -> dict[str, Any]:
         """Update a live memory in place; content changes reindex it."""
@@ -186,7 +216,7 @@ def build_server(repo: Repository) -> MCPServer:
                 tags=tags,
             )
         except KeyError as exc:
-            raise ToolError(str(exc)) from exc
+            raise ToolError(str(exc).strip("\"'")) from exc
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         return result.model_dump(mode="json")
@@ -198,8 +228,8 @@ def build_server(repo: Repository) -> MCPServer:
         content: str,
         kind: Kind = "fact",
         tags: list[str] | None = None,
-        importance: float = 0.5,
-        confidence: float = 0.8,
+        importance: Unit = 0.5,
+        confidence: Unit = 0.8,
         summary: str | None = None,
         namespace: NamespaceSelector = "project",
         slot_key: str | None = None,
@@ -225,6 +255,8 @@ def build_server(repo: Repository) -> MCPServer:
                 trust=trust,
             )
             outcome = repo.check_memory(item)
+        except ValidationError as exc:
+            raise ToolError(_validation_message(exc, "check_memory")) from exc
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         payload = outcome.model_dump(mode="json")
@@ -329,7 +361,7 @@ def build_server(repo: Repository) -> MCPServer:
         """Read one memory in full by uid."""
         card = repo.get_memory(uid)
         if card is None:
-            raise ToolError(f"no memory with uid {uid!r}")
+            raise ToolError(f"no memory with uid {uid}")
         return _fenced({"memory": card.model_dump(mode="json")}, [card])
 
     @mcp.tool(
@@ -601,7 +633,9 @@ Close out this session by writing durable memory.{recap}
         """JSON memory card for a single uid."""
         card = repo.get_memory(uid)
         if card is None:
-            raise ResourceNotFoundError(f"no memory with uid {uid!r}")
+            raise ResourceNotFoundError(
+                f"memory://memory/{uid}: no memory with uid {uid}"
+            )
         return json.dumps({"memory": card.model_dump(mode="json")}, indent=2)
 
     return mcp

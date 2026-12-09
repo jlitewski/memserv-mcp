@@ -117,6 +117,10 @@ class _BatchAbort(Exception):
         self.results = results
 
 
+class MemoryNotFoundError(ValueError):
+    """A requested memory is missing or no longer live."""
+
+
 def _rolled_back_results(results: Sequence[WriteResult]) -> list[WriteResult]:
     """Describe an atomic rollback honestly.
 
@@ -1469,7 +1473,7 @@ class Repository:
         conn = self.connection()
         source = self._fetch_uid(conn, uid)
         if source is None or source["deleted_at"] is not None:
-            raise KeyError(f"no live memory with uid {uid!r}")
+            raise MemoryNotFoundError(f"no live memory with uid {uid}")
         clauses = [
             "(e.from_id = ? OR e.to_id = ?)",
             "m.deleted_at IS NULL",
@@ -1515,7 +1519,7 @@ class Repository:
         conn = self.connection()
         pre = self._fetch_uid(conn, uid)
         if pre is None or pre["deleted_at"] is not None:
-            raise KeyError(f"no live memory with uid {uid!r}")
+            raise MemoryNotFoundError(f"no live memory with uid {uid}")
 
         new_content: str | None = None
         new_kind: str | None = None
@@ -1567,7 +1571,7 @@ class Repository:
         with self._write() as write_conn:
             row = self._fetch_uid(write_conn, uid)
             if row is None or row["deleted_at"] is not None:
-                raise KeyError(f"no live memory with uid {uid!r}")
+                raise MemoryNotFoundError(f"no live memory with uid {uid}")
 
             assignments: list[str] = []
             params: list[object] = []
@@ -1983,7 +1987,7 @@ class Repository:
             target = self._fetch_uid(conn, to_uid)
             for row, label in ((source, from_uid), (target, to_uid)):
                 if row is None or row["deleted_at"] is not None:
-                    raise KeyError(f"no live memory with uid {label!r}")
+                    raise MemoryNotFoundError(f"no live memory with uid {label}")
             conn.execute(
                 "INSERT INTO edges(from_id, to_id, relation, weight) VALUES(?,?,?,?) "
                 "ON CONFLICT(from_id, to_id, relation) DO UPDATE SET weight = excluded.weight",
