@@ -79,6 +79,29 @@ def test_prime_includes_ephemeral_when_requested(repo: Repository) -> None:
     assert ids["scratch"] in uids(result.preferences, result.recent)
 
 
+def test_prime_conventions_are_durable_project_agreements(repo: Repository) -> None:
+    scratch = write(
+        repo,
+        "scratch todo rewritten",
+        kind="fact",
+        retention="ephemeral",
+        slot_key="dogfood.todo",
+    )
+    plan = write(repo, "ship next week", kind="plan", slot_key="release.plan")
+    procedure = write(
+        repo, "pytest -q", kind="procedure", slot_key="repo.test_command"
+    )
+
+    result = repo.prime(budget=4000, include_ephemeral=True)
+
+    convention_uids = {card.uid for card in result.conventions}
+    assert procedure.uid in convention_uids
+    assert scratch.uid not in convention_uids
+    assert plan.uid not in convention_uids
+    # Ephemeral scratch is still available, just not presented as a convention.
+    assert scratch.uid in uids(result.facts, result.recent)
+
+
 def test_prime_respects_scope(repo: Repository) -> None:
     ids = seed(repo)
 

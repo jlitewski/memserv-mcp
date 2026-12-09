@@ -1159,7 +1159,8 @@ class Repository:
                 False,
             ),
             "conventions": (
-                "m.slot_key IS NOT NULL",
+                "m.slot_key IS NOT NULL AND m.retention = 'durable' "
+                "AND m.kind IN ('procedure', 'preference', 'fact')",
                 [],
                 "m.importance DESC, m.created_at DESC, m.id DESC",
                 200,
