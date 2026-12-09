@@ -20,8 +20,9 @@ from typing import Iterator, Sequence
 
 from ulid import ULID
 
-from . import db
+from . import db, vector
 from .config import Settings
+from .embed import EmbeddingConfigError, EmbeddingService
 from .models import (
     AuditItem,
     AuditResult,
@@ -35,6 +36,7 @@ from .models import (
     PolicyOutcome,
     PrimeResult,
     RecallResult,
+    ReindexResult,
     RelatedResult,
     SlotResult,
     StatsResult,
@@ -52,7 +54,7 @@ from .scope import (
     PROJECT_KIND,
     project_root_from_env_or_cwd,
 )
-from .search import lexical_search
+from .search import lexical_search, rrf_fuse, vector_search
 
 PREVIEW_CHARS = 500
 
@@ -101,6 +103,7 @@ class Repository:
         embed_backend: str = "none",
         embed_dim: int | None = None,
         policy: PolicyEngine | None = None,
+        embedding: EmbeddingService | None = None,
     ) -> None:
         self.db_path = str(db_path)
         self.project_root, self.project_name = project_root_from_env_or_cwd(
@@ -108,8 +111,11 @@ class Repository:
         )
         self.max_content_bytes = max_content_bytes
         self.max_rows_per_ns = max_rows_per_ns
-        self.embed_backend = embed_backend
-        self.embed_dim = embed_dim
+        self.embedding = (
+            embedding
+            if embedding is not None
+            else EmbeddingService.disabled(self.db_path)
+        )
         self.policy = (
             policy
             if policy is not None
@@ -121,14 +127,14 @@ class Repository:
     def from_settings(cls, settings: Settings) -> "Repository":
         project_root, _ = project_root_from_env_or_cwd(settings.project_root)
         policy = PolicyEngine.from_settings(settings, project_root)
+        embedding = EmbeddingService.from_settings(settings)
         return cls(
             settings.db_path,
             project_root=project_root,
             max_content_bytes=settings.max_content_bytes,
             max_rows_per_ns=settings.max_rows_per_ns,
-            embed_backend=settings.embed_backend,
-            embed_dim=settings.embed_dim,
             policy=policy,
+            embedding=embedding,
         )
 
     # -- connections -------------------------------------------------------
@@ -137,16 +143,25 @@ class Repository:
         conn = getattr(self._local, "conn", None)
         if conn is None:
             conn = db.connect(self.db_path)
+            if self.embedding.active:
+                try:
+                    vector.load_extension(conn)
+                except vector.VectorError as exc:
+                    conn.close()
+                    raise EmbeddingConfigError(str(exc)) from exc
             self._local.conn = conn
         return conn
 
-    def init(self) -> int:
+    def init(self, *, start_embeddings: bool = True) -> int:
         version = db.migrate(self.connection())
         self.purge_expired()
+        if start_embeddings:
+            self.embedding.start(self.connection())
         self.connection().execute("PRAGMA wal_checkpoint(TRUNCATE)")
         return version
 
     def close(self) -> None:
+        self.embedding.stop()
         conn = getattr(self._local, "conn", None)
         if conn is not None:
             conn.close()
@@ -170,7 +185,14 @@ class Repository:
             conn.execute("ROLLBACK")
             raise
         else:
-            conn.execute("COMMIT")
+            try:
+                conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
 
     # -- namespaces --------------------------------------------------------
 
@@ -330,6 +352,20 @@ class Repository:
         # Size is enforced by the deterministic policy tier so an oversize
         # write is a normal `stored: false` result rather than a tool error.
 
+    def _mark_embedding_pending(
+        self, conn: sqlite3.Connection, memory_id: int, retention: str
+    ) -> bool:
+        if not self.embedding.active:
+            return False
+        if retention != "durable" and not self.embedding.embed_ephemeral:
+            return False
+        conn.execute(
+            "UPDATE memories SET embedding_state = 'pending', "
+            "embedding_model = ? WHERE id = ?",
+            (self.embedding.model, memory_id),
+        )
+        return True
+
     @staticmethod
     def _expires_at(item: MemorizeItem, base: datetime) -> str | None:
         ttl = parse_ttl(item.ttl)
@@ -373,7 +409,7 @@ class Repository:
         metadata = self._metadata_with_patch(applied_patch)
 
         with self._write() as write_conn:
-            return self._memorize_locked(
+            result = self._memorize_locked(
                 write_conn,
                 item,
                 content,
@@ -386,6 +422,9 @@ class Repository:
                 applied_patch=applied_patch,
                 warnings=outcome.warnings,
             )
+        if result.stored and result.uid:
+            self.embedding.enqueue_uid(result.uid)
+        return result
 
     def memorize_many(
         self, items: Sequence[MemorizeItem], *, atomic: bool = False
@@ -499,6 +538,9 @@ class Repository:
                 atomic=True,
                 aborted=True,
             )
+        for result in results:
+            if result.stored and result.uid:
+                self.embedding.enqueue_uid(result.uid)
         return BatchWriteResult(
             items=results,
             stored_count=sum(1 for result in results if result.stored),
@@ -673,6 +715,7 @@ class Repository:
                 (timestamp, timestamp, int(old["id"])),
             )
             conn.execute("DELETE FROM memories_fts WHERE rowid = ?", (int(old["id"]),))
+            self.embedding.delete(conn, int(old["id"]))
 
         uid = str(ULID())
         cursor = conn.execute(
@@ -707,6 +750,7 @@ class Repository:
             ),
         )
         memory_id = int(cursor.lastrowid)
+        self._mark_embedding_pending(conn, memory_id, item.retention)
 
         if item.session_id:
             conn.execute(
@@ -783,7 +827,9 @@ class Repository:
             raise ValueError(
                 "query must not be empty; use timeline or prime for listings"
             )
-        if mode == "vector":
+        if mode not in ("auto", "lexical", "hybrid", "vector"):
+            raise ValueError("mode must be auto, lexical, hybrid, or vector")
+        if mode == "vector" and not self.embedding.active:
             raise ValueError(
                 "vector search requires an embedding backend; configure "
                 "MEMSERV_EMBED_BACKEND and install the matching extra"
@@ -797,42 +843,100 @@ class Repository:
 
         conn = self.connection()
         namespace_ids = self._read_scope_ids(conn, scope)
-        rows = lexical_search(
-            conn,
-            query,
-            namespace_ids,
-            now=now_iso(),
-            kinds=kinds,
-            tags=clean_tags(tags) or None,
-            retention=retention,
-            limit=limit,
-        )
-        scores = []
-        for position, row in enumerate(rows):
-            score = 1.0 / (60 + position)
-            if row["flagged"] or row["trust"] == "external":
-                score *= 0.8
-            scores.append(score)
-        cards = self._cards(conn, rows, content_limit=max_chars, scores=scores)
-        cards.sort(key=lambda card: card.score or 0.0, reverse=True)
-        truncated = any(
-            len(row["content"]) > max_chars for row in rows
-        )
-        if rows:
-            self._touch(conn, [int(row["id"]) for row in rows])
+        now = now_iso()
+        clean_tag_list = clean_tags(tags) or None
 
-        degraded = mode == "hybrid"
+        use_vector = mode == "vector" or (
+            mode in ("auto", "hybrid") and self.embedding.active
+        )
+        lexical_rows: list[sqlite3.Row] = []
+        vector_rows: list[sqlite3.Row] = []
+        degraded = False
+        reason: str | None = None
+        result_mode: str = "lexical"
+
+        if mode != "vector":
+            lexical_rows = lexical_search(
+                conn,
+                query,
+                namespace_ids,
+                now=now,
+                kinds=kinds,
+                tags=clean_tag_list,
+                retention=retention,
+                limit=limit,
+            )
+
+        if use_vector:
+            query_vector = self.embedding.embed_query(query)
+            if query_vector is None:
+                if mode == "vector":
+                    raise ValueError(
+                        "embedding backend failed: "
+                        f"{self.embedding.last_error or 'unknown error'}"
+                    )
+                degraded = True
+                reason = (
+                    "embedding backend failed; returning lexical results"
+                )
+            else:
+                try:
+                    vector_rows = vector_search(
+                        conn,
+                        query_vector,
+                        namespace_ids,
+                        now=now,
+                        kinds=kinds,
+                        tags=clean_tag_list,
+                        retention=retention,
+                        limit=limit,
+                    )
+                except (sqlite3.Error, vector.VectorError) as exc:
+                    if mode == "vector":
+                        raise ValueError(
+                            f"vector search failed: {type(exc).__name__}: {exc}"
+                        ) from exc
+                    degraded = True
+                    reason = (
+                        "vector search failed; returning lexical results"
+                    )
+                else:
+                    result_mode = "vector" if mode == "vector" else "hybrid"
+        elif mode == "hybrid":
+            degraded = True
+            reason = "no embedding backend configured; returning lexical results"
+
+        if result_mode == "lexical":
+            scores = []
+            for position, row in enumerate(lexical_rows):
+                score = 1.0 / (60 + position + 1)
+                if row["flagged"] or row["trust"] == "external":
+                    score *= 0.8
+                scores.append(score)
+            cards = self._cards(
+                conn, lexical_rows, content_limit=max_chars, scores=scores
+            )
+            cards.sort(key=lambda card: card.score or 0.0, reverse=True)
+            used_rows = lexical_rows
+        else:
+            fused = rrf_fuse(lexical_rows, vector_rows)
+            used_rows = [row for row, _ in fused]
+            scores = [score for _, score in fused]
+            cards = self._cards(
+                conn, used_rows, content_limit=max_chars, scores=scores
+            )
+
+        truncated = any(len(row["content"]) > max_chars for row in used_rows)
+        if used_rows:
+            self._touch(conn, [int(row["id"]) for row in used_rows])
+
         return RecallResult(
             query=query,
             memories=cards,
             count=len(cards),
-            mode="lexical",
+            mode=result_mode,  # type: ignore[arg-type]
             degraded=degraded,
-            reason=(
-                "no embedding backend configured; returning lexical results"
-                if degraded
-                else None
-            ),
+            reason=reason,
             truncated=truncated,
         )
 
@@ -1283,9 +1387,12 @@ class Repository:
 
             assignments: list[str] = []
             params: list[object] = []
+            content_changed = False
+            needs_embedding = False
             if new_content is not None:
                 digest = content_hash(new_content)
-                if digest != row["content_hash"]:
+                content_changed = digest != row["content_hash"]
+                if content_changed:
                     duplicate = self._live_row(
                         write_conn,
                         "m.namespace_id = ? AND m.retention = ? AND m.content_hash = ? "
@@ -1360,7 +1467,12 @@ class Repository:
 
             updated = self._fetch_uid(write_conn, uid)
             assert updated is not None
-            return UpdateResult(
+            if content_changed:
+                self.embedding.delete(write_conn, int(row["id"]))
+                needs_embedding = self._mark_embedding_pending(
+                    write_conn, int(row["id"]), row["retention"]
+                )
+            result = UpdateResult(
                 updated=True,
                 uid=uid,
                 decision=outcome.decision if outcome is not None else "allow",
@@ -1368,6 +1480,9 @@ class Repository:
                 degraded=outcome.degraded if outcome is not None else False,
                 memory=self._card(write_conn, updated),
             )
+        if needs_embedding:
+            self.embedding.enqueue_uid(uid)
+        return result
 
     def check_memory(self, item: MemorizeItem) -> PolicyOutcome:
         """Dry-run the policy without touching storage."""
@@ -1641,6 +1756,8 @@ class Repository:
         ids = [int(row["id"]) for row in rows]
         placeholders = ",".join("?" for _ in ids)
         conn.execute(f"DELETE FROM memories_fts WHERE rowid IN ({placeholders})", ids)
+        for memory_id in ids:
+            self.embedding.delete(conn, memory_id)
         if hard:
             conn.execute(f"DELETE FROM memories WHERE id IN ({placeholders})", ids)
             return
@@ -1690,6 +1807,10 @@ class Repository:
             return cursor.rowcount
 
     # -- maintenance / stats ----------------------------------------------
+
+    def reindex_embeddings(self) -> ReindexResult:
+        """Drop and rebuild the vector index under the current provider."""
+        return self.embedding.reindex(self.connection())
 
     def purge_expired(self) -> int:
         with self._write() as conn:
@@ -1755,6 +1876,12 @@ class Repository:
                 "WHERE deleted_at IS NULL AND embedding_state IN ('pending','inflight')"
             ).fetchone()["n"]
         )
+        embedding_counts: dict[str, int] = {}
+        for state_row in conn.execute(
+            "SELECT embedding_state, COUNT(*) AS n FROM memories "
+            "WHERE deleted_at IS NULL GROUP BY embedding_state"
+        ):
+            embedding_counts[state_row["embedding_state"]] = int(state_row["n"])
         project_namespace = None
         row = conn.execute(
             "SELECT name FROM namespaces WHERE path = ?", (str(self.project_root),)
@@ -1776,8 +1903,13 @@ class Repository:
             tombstoned=tombstoned,
             ephemeral_live=ephemeral,
             kinds=kinds,
-            embed_backend=self.embed_backend,
-            embed_dim=self.embed_dim,
+            embed_backend=self.embedding.backend,
+            embed_model=self.embedding.model,
+            embed_dim=self.embedding.dim,
+            embed_status=self.embedding.status,
+            embed_error=self.embedding.last_error,
+            embedding_counts=embedding_counts,
+            vector_rows=self.embedding.vector_rows(conn),
             decision_backend=self.policy.backend,
             decision_model=self.policy.model,
             policy_ver=self.policy.policy_ver(),

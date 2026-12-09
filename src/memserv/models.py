@@ -190,6 +190,17 @@ class AuditResult(BaseModel):
     items: list[AuditItem] = Field(default_factory=list)
 
 
+class ReindexResult(BaseModel):
+    backend: str
+    model: str
+    dim: int
+    embedded: int
+    failed: int
+    pending: int
+    vector_rows: int
+    status: str
+
+
 class BatchWriteResult(BaseModel):
     items: list[WriteResult]
     stored_count: int
@@ -273,7 +284,12 @@ class StatsResult(BaseModel):
     ephemeral_live: int
     kinds: dict[str, int]
     embed_backend: str
+    embed_model: str | None = None
     embed_dim: int | None
+    embed_status: str = "disabled"
+    embed_error: str | None = None
+    embedding_counts: dict[str, int] = Field(default_factory=dict)
+    vector_rows: int = 0
     decision_backend: str
     decision_model: str | None = None
     policy_ver: str = ""

@@ -28,6 +28,7 @@ def test_server_exposes_core_tools(repo: Repository) -> None:
         "unlink",
         "check_memory",
         "audit",
+        "reindex",
         "stats",
     } <= names
 
@@ -76,6 +77,14 @@ def test_tool_errors_are_actionable(repo: Repository) -> None:
 
     with pytest.raises(ToolError, match="no memory with uid"):
         asyncio.run(server.call_tool("get_memory", {"uid": "nope"}))
+
+
+def test_reindex_requires_a_backend(repo: Repository) -> None:
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    server = build_server(repo)
+    with pytest.raises(ToolError, match="no embedding backend"):
+        asyncio.run(server.call_tool("reindex", {}))
 
 
 def test_tool_json_serializable(repo: Repository) -> None:

@@ -28,10 +28,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "sqlite-vec>=0.1.9"]
+embeddings-local = ["sqlite-vec>=0.1.9", "fastembed>=0.7"]
+embeddings-openai = ["sqlite-vec>=0.1.9", "openai>=1.40"]
 decision-openai = ["openai>=1.40"]
 decision-ollama = ["httpx>=0.27"]
-all = ["openai>=1.40", "httpx>=0.27"]
+all = [
+  "sqlite-vec>=0.1.9",
+  "fastembed>=0.7",
+  "openai>=1.40",
+  "httpx>=0.27",
+]
 
 [project.scripts]
 memserv = "memserv.__main__:main"

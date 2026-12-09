@@ -66,7 +66,10 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         embed_backend=_env(env, "MEMSERV_EMBED_BACKEND", "none").lower(),
         embed_model=env.get("MEMSERV_EMBED_MODEL", ""),
         embed_dim=embed_dim,
-        embed_ephemeral=_env(env, "MEMSERV_EMBED_EPHEMERAL", "0") not in ("0", "", "false"),
+        embed_ephemeral=(
+            _env(env, "MEMSERV_EMBED_EPHEMERAL", "0").strip().lower()
+            not in ("0", "", "false", "no")
+        ),
         embed_backfill=_env_int(env, "MEMSERV_EMBED_BACKFILL", 200),
         model_dir=Path(_env(env, "MEMSERV_MODEL_DIR", DEFAULT_MODEL_DIR)).expanduser(),
         decision_backend=_env(env, "MEMSERV_DECISION_BACKEND", "none").lower(),

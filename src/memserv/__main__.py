@@ -25,7 +25,27 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("serve", help="serve MCP over stdio (default)")
     sub.add_parser("stats", help="print a JSON capability/count summary")
+    sub.add_parser("reindex", help="drop and rebuild the vector index")
     return parser
+
+
+def _reindex(settings) -> int:
+    from . import db
+    from .embed import EmbeddingService
+
+    conn = db.connect(settings.db_path)
+    try:
+        db.migrate(conn)
+        try:
+            service = EmbeddingService.from_settings(settings)
+            result = service.reindex(conn)
+        except RuntimeError as exc:
+            print(f"memserv reindex: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result.model_dump(mode="json"), indent=2))
+        return 0 if result.failed == 0 else 1
+    finally:
+        conn.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,11 +62,21 @@ def main(argv: list[str] | None = None) -> int:
             ),
         )
 
-    repo = Repository.from_settings(settings)
-    repo.init()
+    if args.command == "reindex":
+        return _reindex(settings)
+
+    try:
+        repo = Repository.from_settings(settings)
+        repo.init(start_embeddings=args.command != "stats")
+    except RuntimeError as exc:
+        print(f"memserv: {exc}", file=sys.stderr)
+        return 1
 
     if args.command == "stats":
-        print(json.dumps(repo.stats().model_dump(mode="json"), indent=2))
+        try:
+            print(json.dumps(repo.stats().model_dump(mode="json"), indent=2))
+        finally:
+            repo.close()
         return 0
 
     server = build_server(repo)

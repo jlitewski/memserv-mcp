@@ -435,6 +435,25 @@ def build_server(repo: Repository) -> MCPServer:
     # -- introspection -----------------------------------------------------
 
     @mcp.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=True, idempotent_hint=True
+        )
+    )
+    def reindex() -> dict[str, Any]:
+        """Rebuild the vector index under the currently configured model.
+
+        Use this after changing MEMSERV_EMBED_BACKEND, MEMSERV_EMBED_MODEL, or
+        MEMSERV_EMBED_DIM. Embeddings are regenerated synchronously.
+        """
+        try:
+            result = repo.reindex_embeddings()
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        except RuntimeError as exc:
+            raise ToolError(str(exc)) from exc
+        return result.model_dump(mode="json")
+
+    @mcp.tool(
         annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
     )
     def stats() -> dict[str, Any]:

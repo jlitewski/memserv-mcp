@@ -4,11 +4,11 @@ Agentic memory server for LLM agents, backed by SQLite and exposed over the
 Model Context Protocol (stdio).
 
 `0.1.0` is the working core: durable and ephemeral memories, project-scoped and
-global namespaces, FTS5 lexical recall, keyed slots with explicit conflict
-handling, idempotent writes, tombstones, graph edges, a token-budgeted session
-digest, guided session prompts, deterministic + optional LLM write policy, and
-injection-safe recall output. Embeddings and consolidation land in later
-milestones.
+global namespaces, FTS5 lexical recall, optional local/OpenAI embeddings with
+hybrid RRF recall, keyed slots with explicit conflict handling, idempotent
+writes, tombstones, graph edges, a token-budgeted session digest, guided
+session prompts, deterministic + optional LLM write policy, and injection-safe
+recall output. Consolidation lands in a later milestone.
 
 ## Install
 
@@ -51,6 +51,7 @@ working directory for `.git`, `pyproject.toml`, `package.json`, or
 | `timeline` | recent memories, newest first |
 | `check_memory` | dry-run the write policy on proposed content |
 | `audit` | re-evaluate stored memories against current rules |
+| `reindex` | drop and rebuild the vector index |
 | `link` / `unlink` / `related` | typed graph edges |
 | `stats` | counts and active capabilities |
 
@@ -106,6 +107,46 @@ The server ships two prompts a host can surface in its UI:
 - `session_end(summary?)` — commit 2–8 durable facts with `memorize_many`, use
   slot keys for changing values, promote cross-project facts to `global`, and
   forget contradicted facts with a reason.
+
+## Embeddings & hybrid recall
+
+Vector search is opt-in and off by default. The base install writes no vector
+table, loads no model, and makes no network calls.
+
+```bash
+pip install 'memserv-mcp[embeddings-local]'    # fastembed, CPU, ~130 MB model
+pip install 'memserv-mcp[embeddings-openai]'   # OpenAI text-embedding-3-small
+```
+
+| Backend | Default model | Dim | Data location |
+|---|---|---|---|
+| `none` | — | — | no vectors |
+| `local` | `BAAI/bge-small-en-v1.5` | 384 | on-machine |
+| `openai` | `text-embedding-3-small` | 1536 | sent to OpenAI |
+
+Set `MEMSERV_EMBED_BACKEND=local` or `openai`. A background worker embeds writes
+in batches, marks rows `pending`/`inflight`/`ok`/`failed`, and backfills up to
+`MEMSERV_EMBED_BACKFILL` pending rows at startup. Recall modes:
+
+- `mode="lexical"` — FTS5 only.
+- `mode="auto"` — hybrid when an embedding backend is active, lexical otherwise.
+- `mode="hybrid"` — lexical + vector, fused with Reciprocal Rank Fusion.
+- `mode="vector"` — vector only; errors without a backend.
+
+Model/network failures never block writes or lexical recall: hybrid/auto fall
+back to lexical with `degraded: true`, and `stats` reports the error. The query
+embedding cache is LRU-256.
+
+The model, backend, and dimension are recorded in the database. Changing any of
+them makes startup refuse to run until you rebuild:
+
+```bash
+memserv reindex          # CLI, works even when startup would refuse
+```
+
+The `reindex` MCP tool does the same synchronously. Ephemeral memories are
+embedded only when `MEMSERV_EMBED_EPHEMERAL=1`. Embedding input is capped at
+8,000 characters per memory.
 
 ## Write policy
 
@@ -172,7 +213,12 @@ local. Use `none` or `ollama` when that matters.
 | `MEMSERV_PROJECT_ROOT` | auto-detected |
 | `MEMSERV_MAX_CONTENT_BYTES` | `65536` |
 | `MEMSERV_MAX_ROWS_PER_NS` | `0` (unlimited) |
-| `MEMSERV_EMBED_BACKEND` | `none` |
+| `MEMSERV_EMBED_BACKEND` | `none` (or `local`, `openai`) |
+| `MEMSERV_EMBED_MODEL` | per backend |
+| `MEMSERV_EMBED_DIM` | probed |
+| `MEMSERV_EMBED_EPHEMERAL` | `0` |
+| `MEMSERV_EMBED_BACKFILL` | `200` |
+| `MEMSERV_MODEL_DIR` | `~/.cache/memserv/models` |
 | `MEMSERV_DECISION_BACKEND` | `none` |
 
 ## Trust model
