@@ -21,6 +21,7 @@ from .models import (
     MemoryCard,
     NamespaceSelector,
     OnConflict,
+    RecallMatch,
     RecallMode,
     Retention,
     RetentionFilter,
@@ -326,6 +327,7 @@ def build_server(repo: Repository) -> MCPServer:
     def recall(
         query: str,
         mode: RecallMode = "auto",
+        match: RecallMatch = "any",
         scope: Scope = "all",
         kinds: list[Kind] | None = None,
         tags: list[str] | None = None,
@@ -337,13 +339,15 @@ def build_server(repo: Repository) -> MCPServer:
 
         Lexical search is always available. `mode="hybrid"` asks for vector
         fusion and degrades to lexical with `degraded=true` when no embedding
-        backend is configured; `mode="vector"` errors instead.
+        backend is configured; `mode="vector"` errors instead. `match="all"`
+        requires every query term instead of the default OR of terms.
         """
         try:
             result = repo.recall(
                 query,
                 scope=scope,
                 mode=mode,
+                match=match,
                 kinds=list(kinds) if kinds else None,
                 tags=tags,
                 retention=retention,

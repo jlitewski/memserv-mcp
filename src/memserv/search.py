@@ -21,13 +21,25 @@ _CJK_RE = re.compile(
 )
 
 
-def build_fts_query(query: str) -> str:
-    """Turn arbitrary text into a safe FTS5 MATCH expression (OR of terms)."""
-    tokens = [
+def query_tokens(query: str) -> list[str]:
+    """Return the searchable tokens used for a query."""
+    return [
         token
         for token in _TOKEN_RE.findall(query)
         if any(character.isalnum() for character in token)
     ]
+
+
+def build_fts_query(query: str, match: str = "any") -> str:
+    """Turn arbitrary text into a safe FTS5 MATCH expression.
+
+    ``match="any"`` joins terms with OR (the forgiving default); ``match="all"``
+    requires every term, which removes one-common-word noise from multi-word
+    queries.
+    """
+    if match not in ("any", "all"):
+        raise ValueError("match must be any or all")
+    tokens = query_tokens(query)
     if not tokens:
         raise ValueError(
             "query contains no searchable terms; use timeline or prime for listings"
@@ -40,7 +52,7 @@ def build_fts_query(query: str) -> str:
             # matching finds "日本語のメモです" from "日本語".
             quoted += "*"
         terms.append(quoted)
-    return " OR ".join(terms)
+    return (" AND " if match == "all" else " OR ").join(terms)
 
 
 def _placeholders(count: int) -> str:
@@ -103,6 +115,7 @@ def _cjk_infix_search(
     params: list[object],
     exclude_ids: list[int],
     limit: int,
+    match: str = "any",
 ) -> list[sqlite3.Row]:
     """Bounded substring fallback for CJK, which unicode61 indexes as one token."""
     if limit < 1 or not tokens:
@@ -116,7 +129,8 @@ def _cjk_infix_search(
         )
         like_params.extend([pattern, pattern])
 
-    where = [*clauses, "(" + " OR ".join(matches) + ")"]
+    combination = " AND " if match == "all" else " OR "
+    where = [*clauses, "(" + combination.join(matches) + ")"]
     query_params: list[object] = [*params, *like_params]
     if exclude_ids:
         where.append(f"m.id NOT IN ({_placeholders(len(exclude_ids))})")
@@ -141,11 +155,12 @@ def lexical_search(
     tags: list[str] | None = None,
     retention: str = "durable",
     limit: int = 10,
+    match: str = "any",
 ) -> list[sqlite3.Row]:
     """Return live memory rows ranked by bm25 (best first)."""
     if not namespace_ids:
         return []
-    match = build_fts_query(query)
+    match_expression = build_fts_query(query, match)
 
     clauses, params = _base_filters(
         namespace_ids,
@@ -163,7 +178,7 @@ def lexical_search(
         "ORDER BY rank ASC, m.created_at DESC "
         "LIMIT ?"
     )
-    rows = list(conn.execute(sql, [match, *params, limit]))
+    rows = list(conn.execute(sql, [match_expression, *params, limit]))
 
     # CJK has no word boundaries, so unicode61 stores a whole run as one token.
     # Fill the remaining result budget with a bounded substring scan.
@@ -177,9 +192,70 @@ def lexical_search(
                 params,
                 [int(row["id"]) for row in rows],
                 limit - len(rows),
+                match,
             )
         )
     return rows
+
+
+def lexical_count(
+    conn: sqlite3.Connection,
+    query: str,
+    namespace_ids: list[int],
+    *,
+    now: str,
+    kinds: list[str] | None = None,
+    tags: list[str] | None = None,
+    retention: str = "durable",
+    match: str = "any",
+) -> int:
+    """Count all live rows matching a lexical query (before paging)."""
+    if not namespace_ids:
+        return 0
+    match_expression = build_fts_query(query, match)
+    clauses, params = _base_filters(
+        namespace_ids,
+        now=now,
+        kinds=kinds,
+        tags=tags,
+        retention=retention,
+    )
+    fts_sql = (
+        "SELECT m.id FROM memories_fts "
+        "JOIN memories m ON m.id = memories_fts.rowid "
+        "WHERE " + " AND ".join(["memories_fts MATCH ?", *clauses])
+    )
+    cjk = _cjk_tokens(query)
+    if not cjk:
+        row = conn.execute(
+            f"SELECT COUNT(*) FROM ({fts_sql})", [match_expression, *params]
+        ).fetchone()
+        return int(row[0])
+
+    matches = []
+    like_params: list[object] = []
+    for token in cjk:
+        pattern = _like_pattern(token)
+        matches.append(
+            "(m.content LIKE ? ESCAPE '\\' OR m.summary LIKE ? ESCAPE '\\')"
+        )
+        like_params.extend([pattern, pattern])
+    combination = " AND " if match == "all" else " OR "
+    infix_sql = (
+        "SELECT m.id FROM memories m WHERE "
+        + " AND ".join([*clauses, "(" + combination.join(matches) + ")"])
+    )
+    row = conn.execute(
+        f"SELECT COUNT(*) FROM ({fts_sql} UNION {infix_sql})",
+        [match_expression, *params, *params, *like_params],
+    ).fetchone()
+    return int(row[0])
+
+
+def row_contains_all(row: sqlite3.Row, tokens: list[str]) -> bool:
+    """Whether a row's content or summary contains every query token."""
+    haystack = f"{row['content']}\n{row['summary'] or ''}".casefold()
+    return all(token.casefold() in haystack for token in tokens)
 
 
 def vector_search(

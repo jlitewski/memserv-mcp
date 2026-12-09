@@ -16,6 +16,7 @@ Trust = Literal["user", "agent", "external"]
 Scope = Literal["project", "global", "all"]
 NamespaceSelector = Literal["project", "global"]
 RecallMode = Literal["auto", "lexical", "hybrid", "vector"]
+RecallMatch = Literal["any", "all"]
 OnConflict = Literal["error", "ignore", "replace"]
 
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhdw]?)\s*$", re.IGNORECASE)
@@ -244,6 +245,7 @@ class RecallResult(BaseModel):
     memories: list[MemoryCard]
     count: int
     mode: Literal["lexical", "hybrid", "vector"] = "lexical"
+    match: RecallMatch = "any"
     degraded: bool = False
     reason: str | None = None
     truncated: bool = False

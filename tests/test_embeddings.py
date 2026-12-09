@@ -182,6 +182,21 @@ def test_hybrid_and_vector_modes_find_semantic_match(
         repo.close()
 
 
+def test_hybrid_match_all_filters_partial_vector_hits(
+    tmp_path: Path, project: Path
+) -> None:
+    repo = make_repo(tmp_path, project, FakeEmbeddingProvider())
+    try:
+        complete = write(repo, "deployment fly ship")
+        write(repo, "deployment notes only")
+        assert repo.embedding.flush(5)
+
+        strict = repo.recall("deployment fly", mode="hybrid", match="all")
+        assert [card.uid for card in strict.memories] == [complete.uid]
+    finally:
+        repo.close()
+
+
 def test_failure_degrades_to_lexical(tmp_path: Path, project: Path) -> None:
     repo = make_repo(tmp_path, project, FakeEmbeddingProvider(fail=True))
     try:

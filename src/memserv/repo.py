@@ -55,7 +55,13 @@ from .scope import (
     PROJECT_KIND,
     project_root_from_env_or_cwd,
 )
-from .search import lexical_search, rrf_fuse, vector_search
+from .search import (
+    lexical_search,
+    query_tokens,
+    rrf_fuse,
+    row_contains_all,
+    vector_search,
+)
 
 PREVIEW_CHARS = 500
 
@@ -983,6 +989,7 @@ class Repository:
         retention: str = "durable",
         limit: int = 10,
         max_chars: int = PREVIEW_CHARS,
+        match: str = "any",
     ) -> RecallResult:
         if not query or not query.strip():
             raise ValueError(
@@ -990,6 +997,8 @@ class Repository:
             )
         if mode not in ("auto", "lexical", "hybrid", "vector"):
             raise ValueError("mode must be auto, lexical, hybrid, or vector")
+        if match not in ("any", "all"):
+            raise ValueError("match must be any or all")
         if mode == "vector" and not self.embedding.active:
             raise ValueError(
                 "vector search requires an embedding backend; configure "
@@ -1026,6 +1035,7 @@ class Repository:
                 tags=clean_tag_list,
                 retention=retention,
                 limit=limit,
+                match=match,
             )
 
         if use_vector:
@@ -1062,6 +1072,13 @@ class Repository:
                         "vector search failed; returning lexical results"
                     )
                 else:
+                    if match == "all":
+                        tokens = query_tokens(query)
+                        vector_rows = [
+                            row
+                            for row in vector_rows
+                            if row_contains_all(row, tokens)
+                        ]
                     result_mode = "vector" if mode == "vector" else "hybrid"
         elif mode == "hybrid":
             degraded = True
@@ -1097,6 +1114,7 @@ class Repository:
             memories=cards,
             count=len(cards),
             mode=result_mode,  # type: ignore[arg-type]
+            match=match,  # type: ignore[arg-type]
             degraded=degraded,
             reason=reason,
             truncated=truncated,

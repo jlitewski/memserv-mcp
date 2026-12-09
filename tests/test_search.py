@@ -13,11 +13,34 @@ def write(repo: Repository, content: str, **kwargs):
 
 def test_build_fts_query_neutralizes_syntax() -> None:
     assert build_fts_query("hello world") == '"hello" OR "world"'
+    assert build_fts_query("hello world", "all") == '"hello" AND "world"'
     assert build_fts_query('api_key = "secret" AND (x OR y)') == (
         '"api_key" OR "secret" OR "AND" OR "x" OR "OR" OR "y"'
     )
     with pytest.raises(ValueError):
         build_fts_query("!!! ???")
+    with pytest.raises(ValueError, match="match must be"):
+        build_fts_query("hello", "most")
+
+
+def test_recall_all_terms_requires_every_word(repo: Repository) -> None:
+    both = write(repo, "durable batch note")
+    write(repo, "durable note that will expire")
+    write(repo, "batch output")
+
+    forgiving = repo.recall("durable batch")
+    assert forgiving.count == 3
+    assert forgiving.match == "any"
+
+    strict = repo.recall("durable batch", match="all")
+    assert strict.count == 1
+    assert strict.match == "all"
+    assert strict.memories[0].uid == both.uid
+
+    assert repo.recall("durable missingword", match="all").count == 0
+
+    with pytest.raises(ValueError, match="match must be"):
+        repo.recall("durable", match="most")
 
 
 def test_build_fts_query_keeps_unicode_terms() -> None:
