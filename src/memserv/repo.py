@@ -20,13 +20,14 @@ from typing import Iterator, Sequence
 
 from ulid import ULID
 
-from . import db, vector
+from . import db, lifecycle, vector
 from .config import Settings
 from .embed import EmbeddingConfigError, EmbeddingService
 from .models import (
     AuditItem,
     AuditResult,
     BatchWriteResult,
+    ConsolidationResult,
     ForgetResult,
     LinkResult,
     MemorizeItem,
@@ -155,6 +156,7 @@ class Repository:
     def init(self, *, start_embeddings: bool = True) -> int:
         version = db.migrate(self.connection())
         self.purge_expired()
+        lifecycle.exact_hash_dedupe(self)
         if start_embeddings:
             self.embedding.start(self.connection())
         self.connection().execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -304,6 +306,7 @@ class Repository:
             expires_at=row["expires_at"],
             deleted=row["deleted_at"] is not None,
             delete_reason=row["delete_reason"],
+            access_count=int(row["access_count"]),
             score=score,
         )
 
@@ -912,6 +915,7 @@ class Repository:
                 score = 1.0 / (60 + position + 1)
                 if row["flagged"] or row["trust"] == "external":
                     score *= 0.8
+                score *= 1.0 + min(int(row["access_count"]), 10) * 0.01
                 scores.append(score)
             cards = self._cards(
                 conn, lexical_rows, content_limit=max_chars, scores=scores
@@ -1811,6 +1815,14 @@ class Repository:
     def reindex_embeddings(self) -> ReindexResult:
         """Drop and rebuild the vector index under the current provider."""
         return self.embedding.reindex(self.connection())
+
+    def consolidate(
+        self, *, scope: str = "all", dry_run: bool = True, limit: int = 200
+    ) -> ConsolidationResult:
+        """Cluster near-duplicates; dry-run by default."""
+        return lifecycle.consolidate(
+            self, scope=scope, dry_run=dry_run, limit=limit
+        )
 
     def purge_expired(self) -> int:
         with self._write() as conn:

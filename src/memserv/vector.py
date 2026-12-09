@@ -7,7 +7,9 @@ connection.
 
 from __future__ import annotations
 
+import math
 import sqlite3
+import struct
 from typing import Sequence
 
 VECTOR_TABLE = "memory_vecs"
@@ -104,6 +106,33 @@ def knn(
         (serialize(embedding), int(k), int(namespace_id)),
     )
     return [(int(row[0]), row[1]) for row in rows]
+
+
+def get_embedding(
+    conn: sqlite3.Connection, memory_id: int, dim: int
+) -> list[float] | None:
+    if not table_exists(conn):
+        return None
+    row = conn.execute(
+        "SELECT embedding FROM memory_vecs WHERE memory_id = ?", (int(memory_id),)
+    ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    blob = row[0]
+    if not isinstance(blob, (bytes, bytearray)) or len(blob) != dim * 4:
+        return None
+    return list(struct.unpack(f"{dim}f", blob))
+
+
+def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
+    if len(left) != len(right) or not left:
+        return 0.0
+    dot = sum(a * b for a, b in zip(left, right))
+    left_norm = math.sqrt(sum(a * a for a in left))
+    right_norm = math.sqrt(sum(b * b for b in right))
+    if left_norm == 0.0 or right_norm == 0.0:
+        return 0.0
+    return dot / (left_norm * right_norm)
 
 
 def count(conn: sqlite3.Connection) -> int:

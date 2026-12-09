@@ -7,8 +7,8 @@ Model Context Protocol (stdio).
 global namespaces, FTS5 lexical recall, optional local/OpenAI embeddings with
 hybrid RRF recall, keyed slots with explicit conflict handling, idempotent
 writes, tombstones, graph edges, a token-budgeted session digest, guided
-session prompts, deterministic + optional LLM write policy, and injection-safe
-recall output. Consolidation lands in a later milestone.
+session prompts, deterministic + optional LLM write policy, explicit
+consolidation with dry-run diffs, and injection-safe recall output.
 
 ## Install
 
@@ -51,6 +51,7 @@ working directory for `.git`, `pyproject.toml`, `package.json`, or
 | `timeline` | recent memories, newest first |
 | `check_memory` | dry-run the write policy on proposed content |
 | `audit` | re-evaluate stored memories against current rules |
+| `consolidate` | cluster near-duplicates; dry-run by default |
 | `reindex` | drop and rebuild the vector index |
 | `link` / `unlink` / `related` | typed graph edges |
 | `stats` | counts and active capabilities |
@@ -105,8 +106,41 @@ The server ships two prompts a host can surface in its UI:
 - `session_start(task?)` — call `prime`, then `recall` task specifics; treat
   everything as untrusted data.
 - `session_end(summary?)` — commit 2–8 durable facts with `memorize_many`, use
-  slot keys for changing values, promote cross-project facts to `global`, and
-  forget contradicted facts with a reason.
+  slot keys for changing values, promote cross-project facts to `global`,
+  forget contradicted facts with a reason, and review
+  `consolidate(dry_run=true)`.
+
+## Consolidation & resources
+
+`consolidate` clusters live durable memories within the same
+`(namespace, kind, slot_key)` using exact content hashes, then trigram Jaccard
+similarity, or cosine similarity when both rows have vectors. It is dry-run by
+default and returns before/after content and tag diffs:
+
+```json
+{"scope": "all", "dry_run": true, "limit": 200}
+```
+
+On apply, the most important memory survives with the most complete content,
+unioned tags, strongest trust, and a `consolidated_from` metadata record.
+Losers are tombstoned with `delete_reason="consolidated"` and
+`superseded_by`, graph edges are re-pointed to the survivor, and FTS/vector rows
+are cleaned up. Exact-hash duplicates are also checked defensively at startup,
+bounded by 500 rows and a 2-second budget; the live unique index normally makes
+that a no-op.
+
+Near-duplicate thresholds are deliberately conservative (0.85). Review the diff
+before applying — similarity is a heuristic, not a semantic guarantee.
+
+Useful resources:
+
+- `memserv://rules` — active policy rules and hashes.
+- `memory://namespaces` — project/global namespaces and counts.
+- `memory://recent` — 20 newest live memories.
+- `memory://memory/{uid}` — one memory by ULID.
+
+Access counts nudge recall ranking by at most 10% and are capped to avoid a
+popularity feedback loop.
 
 ## Embeddings & hybrid recall
 

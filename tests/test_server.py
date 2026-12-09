@@ -29,6 +29,7 @@ def test_server_exposes_core_tools(repo: Repository) -> None:
         "check_memory",
         "audit",
         "reindex",
+        "consolidate",
         "stats",
     } <= names
 
@@ -85,6 +86,58 @@ def test_reindex_requires_a_backend(repo: Repository) -> None:
     server = build_server(repo)
     with pytest.raises(ToolError, match="no embedding backend"):
         asyncio.run(server.call_tool("reindex", {}))
+
+
+def test_memory_resources(repo: Repository) -> None:
+    from mcp.server.mcpserver.exceptions import ResourceNotFoundError
+
+    server = build_server(repo)
+    stored = asyncio.run(
+        server.call_tool("memorize", {"content": "resource-backed fact"})
+    )
+    uid = stored.structured_content["uid"]
+
+    uris = {str(resource.uri) for resource in asyncio.run(server.list_resources())}
+    assert {"memory://namespaces", "memory://recent"} <= uris
+
+    namespaces = list(asyncio.run(server.read_resource("memory://namespaces")))
+    namespace_payload = json.loads(namespaces[0].content)
+    assert "namespaces" in namespace_payload
+    assert namespace_payload["project_namespace"] is not None
+
+    recent = list(asyncio.run(server.read_resource("memory://recent")))
+    recent_payload = json.loads(recent[0].content)
+    assert any(card["uid"] == uid for card in recent_payload["memories"])
+
+    one = list(asyncio.run(server.read_resource(f"memory://memory/{uid}")))
+    memory_payload = json.loads(one[0].content)
+    assert memory_payload["memory"]["uid"] == uid
+    assert memory_payload["memory"]["content"] == "resource-backed fact"
+
+    with pytest.raises(ResourceNotFoundError):
+        asyncio.run(server.read_resource("memory://memory/does-not-exist"))
+
+
+def test_consolidate_tool_dry_run(repo: Repository) -> None:
+    server = build_server(repo)
+    asyncio.run(
+        server.call_tool(
+            "memorize",
+            {"content": "Deploy to fly.io in the sjc region", "tags": ["deploy"]},
+        )
+    )
+    asyncio.run(
+        server.call_tool(
+            "memorize",
+            {"content": "Deploy to fly.io in the sjc region.", "tags": ["infra"]},
+        )
+    )
+    result = asyncio.run(server.call_tool("consolidate", {"dry_run": True}))
+    payload = result.structured_content
+    assert payload["dry_run"] is True
+    assert payload["clusters"] == 1
+    assert payload["applied"] == 0
+    assert payload["items"][0]["method"] in ("trigram", "vector")
 
 
 def test_tool_json_serializable(repo: Repository) -> None:
@@ -203,6 +256,7 @@ def test_prompts_are_listed_and_rendered(repo: Repository) -> None:
     end = asyncio.run(server.get_prompt("session_end", {}))
     end_text = end.messages[0].content.text
     assert "`memorize_many`" in end_text
+    assert "`consolidate(dry_run=true)`" in end_text
     assert 'namespace="global"' in end_text
 
     optional = asyncio.run(server.get_prompt("session_start", {}))

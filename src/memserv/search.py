@@ -185,7 +185,8 @@ def rrf_fuse(
             age_days = 0.0
         boost = 1.0 + 0.15 * float(row["importance"]) * math.exp(-age_days / 30.0)
         penalty = 0.8 if row["flagged"] or row["trust"] == "external" else 1.0
-        scores[memory_id] = score * boost * penalty
+        access_boost = 1.0 + min(int(row["access_count"]), 10) * 0.01
+        scores[memory_id] = score * boost * penalty * access_boost
 
     ordered = sorted(scores, key=lambda memory_id: scores[memory_id], reverse=True)
     return [(rows[memory_id], scores[memory_id]) for memory_id in ordered]

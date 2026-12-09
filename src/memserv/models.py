@@ -120,6 +120,7 @@ class MemoryCard(BaseModel):
     expires_at: str | None = None
     deleted: bool = False
     delete_reason: str | None = None
+    access_count: int = 0
     score: float | None = None
 
 
@@ -188,6 +189,30 @@ class AuditResult(BaseModel):
     model: str | None = None
     policy_ver: str
     items: list[AuditItem] = Field(default_factory=list)
+
+
+class ConsolidationCluster(BaseModel):
+    primary_uid: str
+    before_content: str
+    merged_content: str
+    before_tags: list[str] = Field(default_factory=list)
+    after_tags: list[str] = Field(default_factory=list)
+    loser_uids: list[str] = Field(default_factory=list)
+    similarity: float
+    method: Literal["exact", "trigram", "vector"]
+    applied: bool = False
+
+
+class ConsolidationResult(BaseModel):
+    scope: Scope
+    dry_run: bool
+    examined: int
+    clusters: int
+    mergeable: int
+    merged_memories: int
+    applied: int
+    truncated: bool
+    items: list[ConsolidationCluster] = Field(default_factory=list)
 
 
 class ReindexResult(BaseModel):
