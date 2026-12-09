@@ -27,7 +27,71 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("stats", help="print a JSON capability/count summary")
     sub.add_parser("doctor", help="run read-only health checks")
     sub.add_parser("reindex", help="drop and rebuild the vector index")
+    export_parser = sub.add_parser("export", help="write a JSON memory archive")
+    export_parser.add_argument("--out", type=Path, required=True, help="file or -")
+    export_parser.add_argument(
+        "--scope", choices=("project", "global", "all"), default="all"
+    )
+    import_parser = sub.add_parser("import", help="load a JSON memory archive")
+    import_parser.add_argument("archive", type=Path, help="file or -")
     return parser
+
+
+def _archive_repo(settings) -> Repository:
+    """Open the DB without loading embedding or decision backends."""
+    from .scope import project_root_from_env_or_cwd
+
+    root, _ = project_root_from_env_or_cwd(settings.project_root)
+    return Repository(
+        settings.db_path,
+        project_root=root,
+        max_content_bytes=settings.max_content_bytes,
+        max_rows_per_ns=settings.max_rows_per_ns,
+    )
+
+
+def _export(settings, args) -> int:
+    from .archive import export_archive
+
+    repo = _archive_repo(settings)
+    try:
+        repo.init(start_embeddings=False)
+        payload = export_archive(repo, scope=args.scope)
+        text = json.dumps(payload, indent=2)
+        if str(args.out) == "-":
+            print(text)
+            print(json.dumps(payload["counts"]), file=sys.stderr)
+        else:
+            args.out.expanduser().write_text(text + "\n", encoding="utf-8")
+            print(json.dumps(payload["counts"], indent=2))
+        return 0
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"memserv export: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        repo.close()
+
+
+def _import(settings, args) -> int:
+    from .archive import import_archive
+
+    repo = _archive_repo(settings)
+    try:
+        repo.init(start_embeddings=False)
+        if str(args.archive) == "-":
+            payload = json.load(sys.stdin)
+        else:
+            payload = json.loads(
+                args.archive.expanduser().read_text(encoding="utf-8")
+            )
+        result = import_archive(repo, payload)
+        print(json.dumps(result.model_dump(mode="json"), indent=2))
+        return 0
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"memserv import: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        repo.close()
 
 
 def _doctor(settings) -> int:
@@ -79,6 +143,10 @@ def main(argv: list[str] | None = None) -> int:
         return _reindex(settings)
     if args.command == "doctor":
         return _doctor(settings)
+    if args.command == "export":
+        return _export(settings, args)
+    if args.command == "import":
+        return _import(settings, args)
 
     try:
         repo = Repository.from_settings(settings)

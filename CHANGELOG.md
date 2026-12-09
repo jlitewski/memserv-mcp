@@ -13,6 +13,7 @@ The first working core, built milestone by milestone.
 - Optional local (fastembed) or OpenAI embeddings with sqlite-vec
 - Hybrid/vector recall using Reciprocal Rank Fusion
 - Background embedding worker, startup backfill, and `reindex`
+- Versioned JSON archive export/import (uids, tags, edges, sessions, tombstones)
 
 ### Agent ergonomics
 - Token-budgeted `prime` session digest

@@ -32,6 +32,7 @@ selected independently.
 | `policy.py` | deterministic + LLM write policy |
 | `rules.py` | Markdown rules parser and mtime-watched loader |
 | `lifecycle.py` | consolidation and bounded startup dedupe |
+| `archive.py` | versioned JSON export/import |
 | `doctor.py` | read-only health checks for the `doctor` CLI |
 | `render.py` | card lines and token estimation |
 | `__main__.py` | `serve`, `stats`, `reindex` CLI |
