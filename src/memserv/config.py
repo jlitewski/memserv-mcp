@@ -28,18 +28,40 @@ def _env_int(environ: dict[str, str], key: str, default: int) -> int:
     return int(raw)
 
 
+def _env_optional(environ: dict[str, str], key: str) -> str | None:
+    value = environ.get(key, "").strip()
+    return value or None
+
+
+def display_url(value: str | None) -> str | None:
+    """Strip credentials from a URL before showing it in stats or doctor."""
+    if not value:
+        return value
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(value)
+    if parts.username is None and parts.password is None:
+        return value
+    host = parts.hostname or ""
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     db_path: Path = Path(DEFAULT_DB).expanduser()
     project_root: Path | None = None
     embed_backend: str = "none"
     embed_model: str = ""
+    embed_base_url: str | None = None
     embed_dim: int | None = None
     embed_ephemeral: bool = False
     embed_backfill: int = 200
     model_dir: Path = Path(DEFAULT_MODEL_DIR).expanduser()
     decision_backend: str = "none"
     decision_model: str = ""
+    decision_base_url: str | None = None
     global_rules: Path = Path(DEFAULT_GLOBAL_RULES).expanduser()
     policy_fail_mode: str = "open"
     policy_timeout: float = 10.0
@@ -65,6 +87,7 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         project_root=project_root,
         embed_backend=_env(env, "MEMSERV_EMBED_BACKEND", "none").lower(),
         embed_model=env.get("MEMSERV_EMBED_MODEL", ""),
+        embed_base_url=_env_optional(env, "MEMSERV_EMBED_BASE_URL"),
         embed_dim=embed_dim,
         embed_ephemeral=(
             _env(env, "MEMSERV_EMBED_EPHEMERAL", "0").strip().lower()
@@ -74,6 +97,7 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         model_dir=Path(_env(env, "MEMSERV_MODEL_DIR", DEFAULT_MODEL_DIR)).expanduser(),
         decision_backend=_env(env, "MEMSERV_DECISION_BACKEND", "none").lower(),
         decision_model=env.get("MEMSERV_DECISION_MODEL", ""),
+        decision_base_url=_env_optional(env, "MEMSERV_DECISION_BASE_URL"),
         global_rules=Path(
             _env(env, "MEMSERV_GLOBAL_RULES", DEFAULT_GLOBAL_RULES)
         ).expanduser(),

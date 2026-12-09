@@ -11,8 +11,10 @@ import pytest
 from memserv.policy import (
     OllamaProvider,
     OpenAIProvider,
+    PolicyBackendError,
     PolicyConfigError,
     PolicyEngine,
+    SystemOneProvider,
 )
 from memserv.rules import RulesLoader
 
@@ -307,3 +309,95 @@ def test_config_errors_are_explicit() -> None:
         )
     with pytest.raises(PolicyConfigError):
         OpenAIProvider(model="gpt", api_key=None)
+
+
+class SystemOneClient:
+    def __init__(self, answer: dict) -> None:
+        self.answer = answer
+        self.system = ""
+        self.user = ""
+
+    def complete(self, system: str, user: str) -> dict:
+        self.system = system
+        self.user = user
+        return {"answers": {"decision": self.answer}}
+
+
+def test_systemone_provider_maps_a_choice_to_a_verdict() -> None:
+    client = SystemOneClient(
+        {
+            "type": "choice",
+            "choice": "deny",
+            "probabilities": {"allow": 0.018, "deny": 0.982},
+            "confidence": 0.964,
+        }
+    )
+    provider = SystemOneProvider(
+        model="kev4-decision-4b",
+        base_url="https://home.example/v1",
+        client=client,
+    )
+    verdict = json.loads(provider.complete("system rules", "memory content"))
+
+    assert verdict == {
+        "decision": "deny",
+        "reason": "systemone deny p=0.982",
+        "patch": None,
+    }
+    assert client.system == "system rules"
+    assert client.user == "memory content"
+    assert provider._endpoint() == "https://home.example/v1/systemone"
+    assert (
+        SystemOneProvider(model="m", base_url="http://h:1")._endpoint()
+        == "http://h:1/v1/systemone"
+    )
+
+
+def test_systemone_provider_rejects_an_unusable_choice() -> None:
+    provider = SystemOneProvider(
+        model="m",
+        client=SystemOneClient({"type": "choice", "choice": "modify"}),
+    )
+    with pytest.raises(PolicyBackendError, match="unusable decision"):
+        provider.complete("system", "user")
+
+
+def test_systemone_backend_answers_guidelines(tmp_path: Path) -> None:
+    rules_path = tmp_path / "rules.md"
+    rules_path.write_text(GUIDELINES, encoding="utf-8")
+    client = SystemOneClient(
+        {
+            "type": "choice",
+            "choice": "deny",
+            "probabilities": {"allow": 0.1, "deny": 0.9},
+        }
+    )
+    provider = SystemOneProvider(model="kev4-decision-4b", client=client)
+    engine = PolicyEngine(
+        rules_loader=RulesLoader(rules_path, None),
+        backend="systemone",
+        model=provider.model,
+        provider=provider,
+        fail_mode="open",
+    )
+
+    outcome = engine.evaluate(content="temporary debug output")
+    assert outcome.decision == "deny"
+    assert outcome.source == "llm"
+    assert outcome.backend == "systemone"
+    assert "systemone deny" in (outcome.reason or "")
+
+
+def test_openai_providers_keep_an_explicit_base_url() -> None:
+    client = object()
+    decision = OpenAIProvider(
+        model="m", api_key=None, base_url="https://home.example/v1", client=client
+    )
+    assert decision.base_url == "https://home.example/v1"
+
+    from memserv.embed import OpenAIEmbeddingProvider
+
+    embedding = OpenAIEmbeddingProvider(
+        model="m", api_key=None, base_url="https://home.example/v1", client=client
+    )
+    assert embedding.base_url == "https://home.example/v1"

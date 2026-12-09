@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Added
+- `MEMSERV_EMBED_BASE_URL` and `MEMSERV_DECISION_BASE_URL` point the OpenAI
+  providers at any OpenAI-compatible server; stats and doctor show the
+  credential-redacted URL.
+- `MEMSERV_DECISION_BACKEND=systemone` uses llama.cpp's native
+  `/v1/systemone` decision models (allow/deny with a probability), with no new
+  optional dependency.
+
+## 0.1.1
+
+### Added
 - `recall(match="all")` requires every query term instead of the default OR of
   terms, including the CJK fallback and hybrid/vector candidates.
 - `recall` and `timeline` accept `offset` and report `total`, `has_more`, and

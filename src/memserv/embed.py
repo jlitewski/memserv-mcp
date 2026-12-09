@@ -115,6 +115,7 @@ class OpenAIEmbeddingProvider:
         *,
         model: str = DEFAULT_OPENAI_MODEL,
         api_key: str | None = None,
+        base_url: str | None = None,
         timeout: float = 30.0,
         dimensions: int | None = None,
         client: object | None = None,
@@ -133,8 +134,12 @@ class OpenAIEmbeddingProvider:
                     "MEMSERV_EMBED_BACKEND=openai; install "
                     "memserv-mcp[embeddings-openai]"
                 ) from exc
-            client = OpenAI(api_key=api_key, timeout=timeout)
+            kwargs: dict[str, object] = {"api_key": api_key, "timeout": timeout}
+            if base_url:
+                kwargs["base_url"] = base_url
+            client = OpenAI(**kwargs)  # type: ignore[arg-type]
         self.model = model
+        self.base_url = base_url
         self.declared_dim = (
             dimensions
             if dimensions is not None
@@ -171,6 +176,7 @@ class EmbeddingService:
         backend: str = "none",
         provider: EmbeddingProvider | None = None,
         model: str | None = None,
+        base_url: str | None = None,
         dim: int | None = None,
         configured_dim: int | None = None,
         embed_ephemeral: bool = False,
@@ -187,6 +193,7 @@ class EmbeddingService:
         self.backend = backend
         self.provider = provider
         self.model = model
+        self.base_url = base_url
         self.dim = dim or (provider.declared_dim if provider is not None else None)
         self.configured_dim = configured_dim
         self.config_error: str | None = None
@@ -236,6 +243,7 @@ class EmbeddingService:
             provider = OpenAIEmbeddingProvider(
                 model=model,
                 api_key=settings.openai_api_key,
+                base_url=settings.embed_base_url,
                 dimensions=settings.embed_dim,
             )
         else:
@@ -247,6 +255,7 @@ class EmbeddingService:
             backend=backend,
             provider=provider,
             model=model,
+            base_url=settings.embed_base_url,
             dim=settings.embed_dim or provider.declared_dim,
             configured_dim=settings.embed_dim,
             embed_ephemeral=settings.embed_ephemeral,

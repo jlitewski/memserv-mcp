@@ -21,7 +21,7 @@ from typing import Iterator, Sequence
 from ulid import ULID
 
 from . import db, lifecycle, vector
-from .config import Settings
+from .config import Settings, display_url
 from .embed import EmbeddingConfigError, EmbeddingService
 from .models import (
     AuditItem,
@@ -2350,6 +2350,7 @@ class Repository:
             kinds=kinds,
             embed_backend=self.embedding.backend,
             embed_model=self.embedding.model,
+            embed_base_url=display_url(self.embedding.base_url),
             embed_dim=self.embedding.dim,
             embed_status=self.embedding.status,
             embed_error=self.embedding.last_error,
@@ -2357,6 +2358,9 @@ class Repository:
             vector_rows=self.embedding.vector_rows(conn),
             decision_backend=self.policy.backend,
             decision_model=self.policy.model,
+            decision_base_url=display_url(
+                getattr(self.policy.provider, "base_url", None)
+            ),
             policy_ver=self.policy.policy_ver(),
             rules_hash=ruleset.hash,
             rules_loaded=ruleset.loaded,

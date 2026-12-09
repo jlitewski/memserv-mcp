@@ -97,6 +97,9 @@ Rules are Markdown files at `~/.config/memserv/rules/global.md` and
 
 - `# Deny` bullets are regexes; built-in secret patterns always apply.
 - `# Guidelines` require a decision backend and resolve project-over-global.
+- Backends are `openai` (chat completions), `ollama` (`/api/chat`), or
+  `systemone` (llama.cpp `/v1/systemone` typed choices). `systemone` can answer
+  allow/deny with a probability but cannot produce `modify` patches.
 - A malformed regex is logged and skipped.
 - `policy_ver` is stored per memory; `audit` re-evaluates and can tombstone or
   patch stale entries.
@@ -105,9 +108,11 @@ Rules are Markdown files at `~/.config/memserv/rules/global.md` and
 
 ## Embeddings
 
-Providers are optional extras. Startup probes one embedding to learn the true
-dimension and compares it with `MEMSERV_EMBED_DIM` and `meta`. Mismatches refuse
-startup with a `memserv reindex` instruction.
+Providers are optional extras. A provider that declares its dimension starts
+without a model probe; an unknown dimension is probed once at startup and
+compared with `MEMSERV_EMBED_DIM` and `meta`. Mismatches refuse startup with a
+`memserv reindex` instruction. `MEMSERV_EMBED_BASE_URL` supports any
+OpenAI-compatible endpoint.
 
 The worker batches up to 100 pending rows, resets stale `inflight` rows after
 15 minutes, and backfills a capped number at startup. Content-hash guards keep

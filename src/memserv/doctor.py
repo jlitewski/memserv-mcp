@@ -17,7 +17,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from . import db, vector
-from .config import Settings
+from .config import Settings, display_url
 from .embed import EmbeddingService
 from .policy import PolicyEngine
 from .rules import RulesLoader
@@ -119,6 +119,9 @@ def run_doctor(
             f"backend={policy.backend}, model={policy.model or '(none)'}, "
             f"fail_mode={policy.fail_mode}"
         )
+        base_url = display_url(getattr(policy.provider, "base_url", None))
+        if base_url:
+            detail += f", url={base_url}"
         if policy.guidelines_inert:
             add(
                 "policy",
@@ -143,6 +146,9 @@ def run_doctor(
                 f"backend={embedding.backend}, model={embedding.model}, "
                 f"dim={embedding.dim}, configured_dim={embedding.configured_dim}"
             )
+            base_url = display_url(embedding.base_url)
+            if base_url:
+                detail += f", url={base_url}"
             if embedding.dim is None:
                 add("embedding", "warn", detail + "; dimension is probed on start")
             else:

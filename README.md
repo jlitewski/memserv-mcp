@@ -223,7 +223,10 @@ pip install 'memserv-mcp[embeddings-openai]'   # OpenAI text-embedding-3-small
 | `local` | `BAAI/bge-small-en-v1.5` | 384 | on-machine |
 | `openai` | `text-embedding-3-small` | 1536 | sent to OpenAI |
 
-Set `MEMSERV_EMBED_BACKEND=local` or `openai`. A background worker embeds writes
+Set `MEMSERV_EMBED_BACKEND=local` or `openai`. For any OpenAI-compatible
+server, also set `MEMSERV_EMBED_BASE_URL` (for example a llama.cpp router
+serving `qwen3-embedding-4b` at 2560 dimensions) and `MEMSERV_EMBED_DIM` unless
+the endpoint declares its dimension. A background worker embeds writes
 in batches, marks rows `pending`/`inflight`/`ok`/`failed`, and backfills up to
 `MEMSERV_EMBED_BACKFILL` pending rows at startup. Recall modes:
 
@@ -284,16 +287,33 @@ Optional decision backends:
 ```bash
 pip install 'memserv-mcp[decision-openai]'   # OPENAI_API_KEY required
 pip install 'memserv-mcp[decision-ollama]'   # uses $OLLAMA_HOST
+# systemone uses the standard library; no extra is required
 ```
 
 | Variable | Default |
 |---|---|
-| `MEMSERV_DECISION_BACKEND` | `none` (or `openai`, `ollama`) |
-| `MEMSERV_DECISION_MODEL` | `gpt-4o-mini` / `llama3.1` |
+| `MEMSERV_DECISION_BACKEND` | `none` (or `openai`, `ollama`, `systemone`) |
+| `MEMSERV_DECISION_MODEL` | `gpt-4o-mini` / `llama3.1` / `kev4-decision-4b` |
+| `MEMSERV_DECISION_BASE_URL` | per backend (`systemone`: `http://localhost:8080`) |
 | `MEMSERV_POLICY_FAIL_MODE` | `open` (or `closed`) |
 | `MEMSERV_POLICY_TIMEOUT` | `10` seconds |
 | `MEMSERV_GLOBAL_RULES` | `~/.config/memserv/rules/global.md` |
 | `OLLAMA_HOST` | `http://localhost:11434` |
+
+`openai` also accepts `MEMSERV_DECISION_BASE_URL` for any OpenAI-compatible
+chat endpoint. `systemone` targets llama.cpp's native decision endpoint:
+
+```bash
+MEMSERV_DECISION_BACKEND=systemone \
+MEMSERV_DECISION_MODEL=kev4-decision-4b \
+MEMSERV_DECISION_BASE_URL=https://home-desktop.example.ts.net \
+memserv serve
+```
+
+The adapter sends the guidelines and memory as `state` and asks one
+`allow`/`deny` choice question; the chosen probability is kept in the reason
+(for example `systemone deny p=0.955`). Decision models score options instead
+of generating text, so this backend cannot produce `modify` patches.
 
 A backend outage with `fail_mode=open` allows the write with
 `degraded: true`; `closed` rejects it. Deterministic denies always win.
@@ -317,11 +337,13 @@ local. Use `none` or `ollama` when that matters.
 | `MEMSERV_MAX_ROWS_PER_NS` | `0` (unlimited) |
 | `MEMSERV_EMBED_BACKEND` | `none` (or `local`, `openai`) |
 | `MEMSERV_EMBED_MODEL` | per backend |
+| `MEMSERV_EMBED_BASE_URL` | backend default |
 | `MEMSERV_EMBED_DIM` | probed |
 | `MEMSERV_EMBED_EPHEMERAL` | `0` |
 | `MEMSERV_EMBED_BACKFILL` | `200` |
 | `MEMSERV_MODEL_DIR` | `~/.cache/memserv/models` |
-| `MEMSERV_DECISION_BACKEND` | `none` |
+| `MEMSERV_DECISION_BACKEND` | `none` (or `openai`, `ollama`, `systemone`) |
+| `MEMSERV_DECISION_BASE_URL` | per backend |
 
 ## Trust model
 

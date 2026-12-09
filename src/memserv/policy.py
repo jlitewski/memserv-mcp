@@ -15,6 +15,8 @@ from collections import OrderedDict
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal, Protocol
+from urllib import error as urlerror
+from urllib import request as urlrequest
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -56,6 +58,7 @@ class OpenAIProvider:
         *,
         model: str,
         api_key: str | None,
+        base_url: str | None = None,
         timeout: float = 10.0,
         client: object | None = None,
     ) -> None:
@@ -71,8 +74,12 @@ class OpenAIProvider:
                     "the openai package is required; install "
                     "memserv-mcp[decision-openai]"
                 ) from exc
-            client = OpenAI(api_key=api_key, timeout=timeout)
+            kwargs: dict[str, object] = {"api_key": api_key, "timeout": timeout}
+            if base_url:
+                kwargs["base_url"] = base_url
+            client = OpenAI(**kwargs)  # type: ignore[arg-type]
         self.model = model
+        self.base_url = base_url
         self.timeout = timeout
         self._client = client
 
@@ -112,6 +119,7 @@ class OllamaProvider:
                 ) from exc
             client = httpx.Client(base_url=host.rstrip("/"), timeout=timeout)
         self.model = model
+        self.base_url = host
         self.timeout = timeout
         self._client = client
 
@@ -134,6 +142,104 @@ class OllamaProvider:
         return (data.get("message") or {}).get("content") or ""
 
 
+class SystemOneProvider:
+    """Adapter for llama.cpp ``/v1/systemone`` decision models.
+
+    These models score typed options in one forward pass; they do not generate
+    text. The policy question is therefore reduced to an allow/deny choice and
+    the probability is kept in the reason. ``modify`` patches are out of scope
+    for scoring-only models.
+    """
+
+    name = "systemone"
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        base_url: str = "http://localhost:8080",
+        timeout: float = 10.0,
+        client: object | None = None,
+    ) -> None:
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self._client = client
+
+    def _endpoint(self) -> str:
+        if self.base_url.endswith("/v1"):
+            return f"{self.base_url}/systemone"
+        return f"{self.base_url}/v1/systemone"
+
+    def complete(self, system: str, user: str) -> str:
+        if self._client is not None:
+            data = self._client.complete(system, user)
+        else:
+            payload: dict[str, object] = {
+                "state": f"{system}\n\n{user}",
+                "questions": {
+                    "decision": {
+                        "type": "choice",
+                        "instructions": (
+                            "Should this write be stored in persistent memory "
+                            "under the guidelines?"
+                        ),
+                        "criteria": {
+                            "allow": (
+                                "the write follows the guidelines and is safe "
+                                "to store"
+                            ),
+                            "deny": (
+                                "the write violates a guideline or is "
+                                "transient scratch"
+                            ),
+                        },
+                    }
+                },
+            }
+            if self.model:
+                payload["model"] = self.model
+            request = urlrequest.Request(
+                self._endpoint(),
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urlrequest.urlopen(request, timeout=self.timeout) as response:
+                    data = json.loads(response.read().decode("utf-8"))
+            except urlerror.HTTPError as exc:
+                body = exc.read().decode("utf-8", errors="replace")[:300]
+                raise PolicyBackendError(
+                    f"systemone HTTP {exc.code}: {body}"
+                ) from exc
+            except (urlerror.URLError, TimeoutError) as exc:
+                raise PolicyBackendError(f"systemone request failed: {exc}") from exc
+            except json.JSONDecodeError as exc:
+                raise PolicyBackendError(
+                    f"systemone returned invalid JSON: {exc}"
+                ) from exc
+
+        answer = ((data.get("answers") or {}).get("decision") or {})
+        choice = answer.get("choice")
+        if choice not in ("allow", "deny"):
+            raise PolicyBackendError(
+                f"systemone returned an unusable decision: {answer!r}"
+            )
+        probabilities = answer.get("probabilities") or {}
+        try:
+            probability = float(probabilities.get(choice, 0.0))
+        except (TypeError, ValueError):
+            probability = 0.0
+        return json.dumps(
+            {
+                "decision": choice,
+                "reason": f"systemone {choice} p={probability:.3f}",
+                "patch": None,
+            }
+        )
+
+
 class PolicyEngine:
     def __init__(
         self,
@@ -146,9 +252,10 @@ class PolicyEngine:
         max_content_bytes: int = 65536,
         cache_size: int = 512,
     ) -> None:
-        if backend not in ("none", "openai", "ollama"):
+        if backend not in ("none", "openai", "ollama", "systemone"):
             raise PolicyConfigError(
-                f"MEMSERV_DECISION_BACKEND must be none, openai, or ollama; got {backend!r}"
+                "MEMSERV_DECISION_BACKEND must be none, openai, ollama, or "
+                f"systemone; got {backend!r}"
             )
         if fail_mode not in ("open", "closed"):
             raise PolicyConfigError(
@@ -195,13 +302,21 @@ class PolicyEngine:
             provider: CompletionProvider | None = OpenAIProvider(
                 model=model,
                 api_key=settings.openai_api_key,
+                base_url=settings.decision_base_url,
                 timeout=settings.policy_timeout,
             )
         elif backend == "ollama":
             model = settings.decision_model or "llama3.1"
             provider = OllamaProvider(
                 model=model,
-                host=settings.ollama_host,
+                host=settings.decision_base_url or settings.ollama_host,
+                timeout=settings.policy_timeout,
+            )
+        elif backend == "systemone":
+            model = settings.decision_model or "kev4-decision-4b"
+            provider = SystemOneProvider(
+                model=model,
+                base_url=settings.decision_base_url or "http://localhost:8080",
                 timeout=settings.policy_timeout,
             )
         elif backend == "none":
@@ -209,7 +324,8 @@ class PolicyEngine:
             provider = None
         else:
             raise PolicyConfigError(
-                f"unknown decision backend {backend!r}; use none, openai, or ollama"
+                f"unknown decision backend {backend!r}; use none, openai, "
+                "ollama, or systemone"
             )
 
         loader = RulesLoader(

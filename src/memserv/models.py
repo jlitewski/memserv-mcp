@@ -337,6 +337,7 @@ class StatsResult(BaseModel):
     kinds: dict[str, int]
     embed_backend: str
     embed_model: str | None = None
+    embed_base_url: str | None = None
     embed_dim: int | None
     embed_status: str = "disabled"
     embed_error: str | None = None
@@ -344,6 +345,7 @@ class StatsResult(BaseModel):
     vector_rows: int = 0
     decision_backend: str
     decision_model: str | None = None
+    decision_base_url: str | None = None
     policy_ver: str = ""
     rules_hash: str = ""
     rules_loaded: bool = False
