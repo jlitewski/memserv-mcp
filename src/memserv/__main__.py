@@ -50,7 +50,11 @@ def _reindex(settings) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    settings = load_settings()
+    try:
+        settings = load_settings()
+    except (ValueError, TypeError) as exc:
+        print(f"memserv: invalid configuration: {exc}", file=sys.stderr)
+        return 1
     if args.db is not None or args.project_root is not None:
         settings = replace(
             settings,

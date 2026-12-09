@@ -37,3 +37,20 @@ The first working core, built milestone by milestone.
 - CLI: `serve`, `stats`, `reindex`
 - Evaluation harness under `tests/test_retrieval_eval.py`
 - This repository is stdio-only; no HTTP transport or container packaging.
+
+### Fixed
+- Expired-but-unpurged rows no longer block slot writes, satisfy content-hash
+  dedupe, or crash `memorize`/`update_memory` with unique-index violations;
+  they are tombstoned (`delete_reason='expired'`) when a new write collides.
+- `memorize(force=true)` supersedes a live duplicate instead of failing with
+  a raw `IntegrityError`.
+- `ttl` values that overflow `timedelta` or the datetime range (including
+  `inf` and `NaN`) return a `ValueError` instead of an `OverflowError`; the
+  tool surface accepts numeric (float) TTL seconds.
+- `timeline` and `related` validate `limit` (1–200 / 1–100) instead of letting
+  SQLite treat negative limits as unlimited.
+- `link` rejects non-finite weights and stores the trimmed relation.
+- `prime` no longer abandons a section at the first over-budget card; later,
+  cheaper cards still fill the remaining budget.
+- Invalid environment configuration (bad ints, timeouts) exits with a readable
+  message instead of a traceback.

@@ -155,3 +155,14 @@ def test_prime_rejects_tiny_budget(repo: Repository) -> None:
 
     with pytest.raises(ValueError, match="budget"):
         repo.prime(budget=10)
+
+
+def test_prime_skips_expensive_card_but_keeps_cheaper_ones(repo: Repository) -> None:
+    # The most important fact is too big for the budget; the cheaper one
+    # behind it must still be selected instead of dropping the section.
+    write(repo, "E" * 400, kind="fact", importance=0.9)
+    cheap = write(repo, "tiny fact", kind="fact", importance=0.8)
+
+    result = repo.prime(budget=64)
+    assert result.tokens_used <= 60
+    assert [card.uid for card in result.facts] == [cheap.uid]

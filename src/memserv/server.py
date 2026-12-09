@@ -98,7 +98,7 @@ def build_server(repo: Repository) -> MCPServer:
         tags: list[str] | None = None,
         importance: float = 0.5,
         confidence: float = 0.8,
-        ttl: str | int | None = None,
+        ttl: str | float | None = None,
         retention: Retention = "durable",
         namespace: NamespaceSelector = "project",
         slot_key: str | None = None,
@@ -116,6 +116,8 @@ def build_server(repo: Repository) -> MCPServer:
         fact with one live value (e.g. `repo.test_command`); the default
         `on_conflict="error"` surfaces the existing value instead of silently
         overwriting. Reusing an `idempotency_key` returns the original uid.
+        `force=true` bypasses the content-dedupe short-circuit and stores a
+        fresh row, superseding any live duplicate of the same content.
         """
         try:
             item = MemorizeItem(
@@ -349,9 +351,16 @@ def build_server(repo: Repository) -> MCPServer:
         max_chars: int = PREVIEW_CHARS,
     ) -> CallToolResult:
         """List recent memories newest-first, optionally filtered."""
-        result = repo.timeline(
-            scope=scope, session=session, since=since, limit=limit, max_chars=max_chars
-        )
+        try:
+            result = repo.timeline(
+                scope=scope,
+                session=session,
+                since=since,
+                limit=limit,
+                max_chars=max_chars,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
         return _fenced(result.model_dump(mode="json"), result.memories)
 
     @mcp.tool(
@@ -398,7 +407,7 @@ def build_server(repo: Repository) -> MCPServer:
         """List memories linked to this one by edges."""
         try:
             result = repo.related(uid, relation=relation, limit=limit)
-        except KeyError as exc:
+        except (KeyError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
         return _fenced(result.model_dump(mode="json"), result.memories)
 

@@ -374,7 +374,15 @@ class Repository:
         ttl = parse_ttl(item.ttl)
         if ttl is None and item.retention == "ephemeral":
             ttl = timedelta(hours=24)
-        return iso(base + ttl) if ttl is not None else None
+        if ttl is None:
+            return None
+        try:
+            return iso(base + ttl)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError(
+                f"ttl pushes the expiry date out of representable range "
+                f"({item.ttl!r})"
+            ) from exc
 
     # -- write path --------------------------------------------------------
 
@@ -387,7 +395,9 @@ class Repository:
 
         # Replay/dedupe/conflict checks run before policy, as in the design.
         namespace_id = self._write_scope_id(conn, item.namespace)
-        _, fast = self._existing_outcome(conn, namespace_id, name, item, digest)
+        _, fast = self._existing_outcome(
+            conn, namespace_id, name, item, digest, now=now_iso()
+        )
         if fast is not None:
             return fast
 
@@ -464,7 +474,12 @@ class Repository:
                 read_conn, name, path, kind
             )
             _, fast = self._existing_outcome(
-                read_conn, namespace_id, name, item, content_hash(content)
+                read_conn,
+                namespace_id,
+                name,
+                item,
+                content_hash(content),
+                now=now_iso(),
             )
             if fast is not None:
                 prepared.append((item, content, None, None, fast))
@@ -557,6 +572,7 @@ class Repository:
         name: str,
         item: MemorizeItem,
         digest: str,
+        now: str,
     ) -> tuple[sqlite3.Row | None, WriteResult | None]:
         if item.idempotency_key:
             row = conn.execute(
@@ -584,8 +600,9 @@ class Repository:
             old = self._live_row(
                 conn,
                 "m.namespace_id = ? AND m.retention = ? AND m.slot_key = ? "
-                "AND m.deleted_at IS NULL",
-                (namespace_id, item.retention, item.slot_key),
+                "AND m.deleted_at IS NULL "
+                "AND (m.expires_at IS NULL OR m.expires_at > ?)",
+                (namespace_id, item.retention, item.slot_key, now),
             )
             if old is not None and old["content_hash"] == digest:
                 return old, WriteResult(
@@ -600,8 +617,9 @@ class Repository:
             duplicate = self._live_row(
                 conn,
                 "m.namespace_id = ? AND m.retention = ? AND m.content_hash = ? "
-                "AND m.deleted_at IS NULL",
-                (namespace_id, item.retention, digest),
+                "AND m.deleted_at IS NULL "
+                "AND (m.expires_at IS NULL OR m.expires_at > ?)",
+                (namespace_id, item.retention, digest, now),
             )
             if duplicate is not None:
                 return None, WriteResult(
@@ -666,6 +684,50 @@ class Repository:
             return "{}"
         return json.dumps({"applied_patch": patch.model_dump(exclude_none=True)})
 
+    def _sweep_expired_colliders(
+        self,
+        conn: sqlite3.Connection,
+        namespace_id: int,
+        retention: str,
+        slot_key: str | None,
+        digest: str,
+        timestamp: str,
+    ) -> list[tuple[int, str]]:
+        """Tombstone expired rows holding this write's slot or content hash.
+
+        Expired rows are invisible to reads but keep the live unique indexes
+        occupied until the next purge; a new write must free them first.
+        Returns ``(id, uid)`` pairs for the rows it removed.
+        """
+        condition = "(m.slot_key = ? OR m.content_hash = ?)"
+        params: list[object] = [slot_key, digest]
+        if slot_key is None:
+            condition = "m.content_hash = ?"
+            params = [digest]
+        rows = conn.execute(
+            "SELECT m.id, m.uid FROM memories m WHERE m.namespace_id = ? "
+            "AND m.retention = ? AND m.deleted_at IS NULL "
+            "AND m.expires_at IS NOT NULL AND m.expires_at <= ? "
+            f"AND {condition}",
+            (namespace_id, retention, timestamp, *params),
+        ).fetchall()
+        targets = [(int(row["id"]), row["uid"]) for row in rows]
+        if not targets:
+            return []
+        ids = [target_id for target_id, _ in targets]
+        placeholders = ",".join("?" for _ in ids)
+        conn.execute(
+            f"DELETE FROM memories_fts WHERE rowid IN ({placeholders})", ids
+        )
+        for memory_id in ids:
+            self.embedding.delete(conn, memory_id)
+        conn.execute(
+            f"UPDATE memories SET deleted_at = ?, delete_reason = 'expired', "
+            f"updated_at = ? WHERE id IN ({placeholders})",
+            [timestamp, timestamp, *ids],
+        )
+        return targets
+
     def _memorize_locked(
         self,
         conn: sqlite3.Connection,
@@ -688,7 +750,7 @@ class Repository:
         tags = clean_tags(item.tags)
 
         old, existing = self._existing_outcome(
-            conn, namespace_id, name, item, digest
+            conn, namespace_id, name, item, digest, now=now_iso()
         )
         if existing is not None:
             return existing
@@ -710,6 +772,39 @@ class Repository:
         base = datetime.now(timezone.utc)
         timestamp = iso(base)
         expires_at = self._expires_at(item, base)
+
+        # Rows that expired but were not yet purged still hold the live unique
+        # hash/slot indexes. Tombstone them here so the write cannot collide
+        # with memory that is no longer retrievable.
+        swept = self._sweep_expired_colliders(
+            conn, namespace_id, item.retention, item.slot_key, digest, timestamp
+        )
+        swept_ids = [target_id for target_id, _ in swept]
+
+        if item.force:
+            # force skips the dedupe short-circuit, but the live unique hash
+            # index still permits only one row per hash: supersede any live
+            # duplicate so the fresh row can be stored.
+            dupes = conn.execute(
+                "SELECT id, uid FROM memories WHERE namespace_id = ? "
+                "AND retention = ? AND content_hash = ? AND deleted_at IS NULL",
+                (namespace_id, item.retention, digest),
+            ).fetchall()
+            for dupe in dupes:
+                dupe_id = int(dupe["id"])
+                if old is not None and dupe_id == int(old["id"]):
+                    continue
+                conn.execute(
+                    "DELETE FROM memories_fts WHERE rowid = ?", (dupe_id,)
+                )
+                self.embedding.delete(conn, dupe_id)
+                conn.execute(
+                    "UPDATE memories SET deleted_at = ?, "
+                    "delete_reason = 'superseded', updated_at = ? WHERE id = ?",
+                    (timestamp, timestamp, dupe_id),
+                )
+                swept_ids.append(dupe_id)
+                swept.append((dupe_id, dupe["uid"]))
 
         if old is not None:
             conn.execute(
@@ -771,12 +866,18 @@ class Repository:
         )
 
         superseded_uid: str | None = None
+        superseded_targets = [*swept_ids]
         if old is not None:
-            conn.execute(
-                "UPDATE memories SET superseded_by = ? WHERE id = ?",
-                (memory_id, int(old["id"])),
-            )
+            superseded_targets.append(int(old["id"]))
             superseded_uid = old["uid"]
+        elif swept:
+            superseded_uid = swept[0][1]
+        if superseded_targets:
+            placeholders = ",".join("?" for _ in superseded_targets)
+            conn.execute(
+                f"UPDATE memories SET superseded_by = ? WHERE id IN ({placeholders})",
+                [memory_id, *superseded_targets],
+            )
 
         return WriteResult(
             stored=True,
@@ -1098,17 +1199,19 @@ class Repository:
                         continue
                     cost = estimate_tokens(card_line(card))
                     if tokens + cost > budget:
-                        # Token total only grows, so nothing later will fit.
+                        # Too expensive right now. Costs vary between cards,
+                        # so a later, cheaper card may still fit: skip this
+                        # one and keep scanning.
                         truncated = True
-                        index = len(cards)
-                        break
+                        index += 1
+                        continue
                     selected[name].append(card)
                     seen_uids.add(card.uid)
                     if card.slot_key:
                         seen_slots.add(card.slot_key)
                     tokens += cost
                     index += 1
-                    break
+                    break  # one card per section per round
                 indices[name] = index
                 if index < len(cards):
                     next_active.append(name)
@@ -1251,6 +1354,12 @@ class Repository:
         limit: int = 20,
         max_chars: int = PREVIEW_CHARS,
     ) -> TimelineResult:
+        if limit < 1:
+            raise ValueError("limit must be >= 1")
+        if limit > 200:
+            raise ValueError("limit must be <= 200")
+        if max_chars < 1:
+            raise ValueError("max_chars must be >= 1")
         conn = self.connection()
         namespace_ids = self._read_scope_ids(conn, scope)
         if not namespace_ids:
@@ -1286,6 +1395,10 @@ class Repository:
     def related(
         self, uid: str, relation: str | None = None, limit: int = 10
     ) -> RelatedResult:
+        if limit < 1:
+            raise ValueError("limit must be >= 1")
+        if limit > 100:
+            raise ValueError("limit must be <= 100")
         conn = self.connection()
         source = self._fetch_uid(conn, uid)
         if source is None or source["deleted_at"] is not None:
@@ -1400,12 +1513,14 @@ class Repository:
                     duplicate = self._live_row(
                         write_conn,
                         "m.namespace_id = ? AND m.retention = ? AND m.content_hash = ? "
-                        "AND m.deleted_at IS NULL AND m.id != ?",
+                        "AND m.deleted_at IS NULL AND m.id != ? "
+                        "AND (m.expires_at IS NULL OR m.expires_at > ?)",
                         (
                             int(row["namespace_id"]),
                             row["retention"],
                             digest,
                             int(row["id"]),
+                            now_iso(),
                         ),
                     )
                     if duplicate is not None:
@@ -1413,6 +1528,16 @@ class Repository:
                             "another live memory has identical content "
                             f"(uid {duplicate['uid']})"
                         )
+                    # Free hash space held by rows that expired but were not
+                    # purged yet, so the UPDATE cannot hit the unique index.
+                    self._sweep_expired_colliders(
+                        write_conn,
+                        int(row["namespace_id"]),
+                        row["retention"],
+                        None,
+                        digest,
+                        now_iso(),
+                    )
                 assignments.extend(["content = ?", "content_hash = ?"])
                 params.extend([new_content, digest])
             if summary is not None:
@@ -1781,8 +1906,11 @@ class Repository:
         relation: str,
         weight: float = 1.0,
     ) -> LinkResult:
-        if not relation.strip():
+        relation = relation.strip()
+        if not relation:
             raise ValueError("relation must not be empty")
+        if not math.isfinite(weight):
+            raise ValueError("weight must be a finite number")
         with self._write() as conn:
             source = self._fetch_uid(conn, from_uid)
             target = self._fetch_uid(conn, to_uid)

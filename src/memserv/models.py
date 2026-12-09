@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import timedelta
 from typing import Literal
@@ -27,19 +28,23 @@ def parse_ttl(value: str | int | float | None) -> timedelta | None:
         return None
     if isinstance(value, (int, float)):
         seconds = float(value)
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError("ttl must be a positive, finite number of seconds")
+    else:
+        match = _DURATION_RE.match(value)
+        if not match:
+            raise ValueError(
+                f"invalid ttl {value!r}; use a number of seconds or a duration "
+                "like '30m', '2h', '1d'"
+            )
+        amount, unit = match.groups()
+        seconds = float(amount) * _UNIT_SECONDS[unit.lower()]
         if seconds <= 0:
             raise ValueError("ttl must be positive")
+    try:
         return timedelta(seconds=seconds)
-    match = _DURATION_RE.match(value)
-    if not match:
-        raise ValueError(
-            f"invalid ttl {value!r}; use a number of seconds or a duration like '30m', '2h', '1d'"
-        )
-    amount, unit = match.groups()
-    seconds = float(amount) * _UNIT_SECONDS[unit.lower()]
-    if seconds <= 0:
-        raise ValueError("ttl must be positive")
-    return timedelta(seconds=seconds)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"ttl {value!r} is too large") from exc
 
 
 class MemorizeItem(BaseModel):
@@ -51,7 +56,7 @@ class MemorizeItem(BaseModel):
     tags: list[str] = Field(default_factory=list)
     importance: float = Field(default=0.5, ge=0.0, le=1.0)
     confidence: float = Field(default=0.8, ge=0.0, le=1.0)
-    ttl: str | int | None = None
+    ttl: str | int | float | None = None
     retention: Retention = "durable"
     namespace: NamespaceSelector = "project"
     slot_key: str | None = None

@@ -226,3 +226,114 @@ def test_stats_empty_namespace_has_zero_counts(repo: Repository) -> None:
 def test_init_is_idempotent(repo: Repository) -> None:
     assert repo.init() == 1
     assert repo.init() == 1
+
+
+def test_expired_slot_and_content_can_be_rewritten(repo: Repository) -> None:
+    import time
+
+    first = write(
+        repo, "scratch todo", retention="ephemeral", ttl=1, slot_key="todo.current"
+    )
+    time.sleep(1.1)  # let the ttl lapse; startup purge will not run again
+
+    replaced = write(
+        repo,
+        "scratch todo 2",
+        retention="ephemeral",
+        ttl="1h",
+        slot_key="todo.current",
+    )
+    assert replaced.stored is True
+    assert replaced.conflict is None
+    assert replaced.superseded == first.uid
+
+    # Content-hash dedupe must not resurrect the expired row's uid either.
+    fresh = write(repo, "scratch todo", retention="ephemeral", ttl="1h")
+    assert fresh.stored is True
+    assert fresh.deduplicated is False
+    assert fresh.uid != first.uid
+
+    row = repo.connection().execute(
+        "SELECT delete_reason, superseded_by FROM memories WHERE uid = ?",
+        (first.uid,),
+    ).fetchone()
+    assert row["delete_reason"] == "expired"
+    assert row["superseded_by"] is not None
+
+
+def test_force_supersedes_live_duplicate(repo: Repository) -> None:
+    first = write(repo, "force me")
+    second = write(repo, "force me", force=True)
+    assert second.stored is True
+    assert second.uid != first.uid
+
+    old = repo.get_memory(first.uid)
+    assert old is not None
+    assert old.deleted is True
+    assert old.delete_reason == "superseded"
+    row = repo.connection().execute(
+        "SELECT superseded_by FROM memories WHERE uid = ?", (first.uid,)
+    ).fetchone()
+    assert row["superseded_by"] is not None
+    assert repo.recall("force me").count == 1
+
+
+def test_update_past_expired_duplicate(repo: Repository) -> None:
+    import time
+
+    write(repo, "collide with me", ttl=1)
+    time.sleep(1.1)
+    base = write(repo, "something else entirely")
+
+    result = repo.update_memory(base.uid, content="Collide With Me")
+    assert result.updated is True
+
+
+def test_timeline_and_related_reject_bad_limits(repo: Repository) -> None:
+    write(repo, "a fact")
+    uid = repo.recall("fact").memories[0].uid
+
+    import pytest
+
+    with pytest.raises(ValueError, match="limit"):
+        repo.timeline(limit=-1)
+    with pytest.raises(ValueError, match="limit"):
+        repo.timeline(limit=0)
+    with pytest.raises(ValueError, match="limit"):
+        repo.timeline(limit=201)
+    with pytest.raises(ValueError, match="limit"):
+        repo.related(uid, limit=-1)
+    with pytest.raises(ValueError, match="limit"):
+        repo.related(uid, limit=101)
+
+
+def test_link_rejects_nonfinite_weight(repo: Repository) -> None:
+    import pytest
+
+    a = write(repo, "alpha")
+    b = write(repo, "beta")
+    with pytest.raises(ValueError, match="weight"):
+        repo.link(a.uid, b.uid, "supports", weight=float("nan"))
+    with pytest.raises(ValueError, match="weight"):
+        repo.link(a.uid, b.uid, "supports", weight=float("inf"))
+
+
+def test_rejects_unrepresentable_ttl(repo: Repository) -> None:
+    import pytest
+
+    with pytest.raises(ValueError):
+        write(repo, "far future", ttl=1e308)
+    with pytest.raises(ValueError):
+        write(repo, "far future", ttl="100000000w")
+
+
+def test_numeric_ttl_seconds_are_accepted(repo: Repository) -> None:
+    import pytest
+
+    result = write(repo, "short scratch", retention="ephemeral", ttl=90.5)
+    assert result.stored is True
+    card = repo.get_memory(result.uid)
+    assert card is not None
+    assert card.expires_at is not None
+    with pytest.raises(ValueError, match="ttl"):
+        write(repo, "bad ttl", retention="ephemeral", ttl=-5)
