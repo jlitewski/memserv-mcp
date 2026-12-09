@@ -35,6 +35,10 @@ class PolicyBackendError(RuntimeError):
     """A decision backend failed after retrying."""
 
 
+class PolicyDecisionError(PolicyBackendError):
+    """A non-retryable decision outcome (bad request or low confidence)."""
+
+
 class LLMVerdict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -145,10 +149,14 @@ class OllamaProvider:
 class SystemOneProvider:
     """Adapter for llama.cpp ``/v1/systemone`` decision models.
 
-    These models score typed options in one forward pass; they do not generate
-    text. The policy question is therefore reduced to an allow/deny choice and
-    the probability is kept in the reason. ``modify`` patches are out of scope
-    for scoring-only models.
+    These models score typed options and do not generate text. The policy
+    question is reduced to an allow/deny choice and the probability is kept in
+    the reason. ``modify`` patches are out of scope for scoring-only models.
+
+    A decision model has a finite context. When the state is too large, the
+    memory content is split into token-budgeted chunks and a deny from any chunk
+    wins. Low-confidence or non-retryable responses raise ``PolicyDecisionError``
+    so the configured fail-open/closed behavior applies instead of a coin flip.
     """
 
     name = "systemone"
@@ -159,11 +167,23 @@ class SystemOneProvider:
         model: str,
         base_url: str = "http://localhost:8080",
         timeout: float = 10.0,
+        min_confidence: float = 0.55,
+        max_state_tokens: int = 7000,
         client: object | None = None,
     ) -> None:
+        if not 0.0 <= min_confidence <= 1.0:
+            raise PolicyConfigError(
+                f"MEMSERV_DECISION_MIN_CONFIDENCE must be 0..1; got {min_confidence}"
+            )
+        if max_state_tokens < 256:
+            raise PolicyConfigError(
+                f"MEMSERV_DECISION_MAX_TOKENS must be >= 256; got {max_state_tokens}"
+            )
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.min_confidence = min_confidence
+        self.max_state_tokens = max_state_tokens
         self._client = client
 
     def _endpoint(self) -> str:
@@ -171,59 +191,69 @@ class SystemOneProvider:
             return f"{self.base_url}/systemone"
         return f"{self.base_url}/v1/systemone"
 
-    def complete(self, system: str, user: str) -> str:
+    @staticmethod
+    def _estimate_tokens(text: str) -> float:
+        """Conservative estimate: ~4 ASCII chars/token, one token per non-ASCII."""
+        ascii_chars = sum(1 for character in text if ord(character) < 128)
+        return ascii_chars / 4.0 + (len(text) - ascii_chars)
+
+    def _post(self, state: str) -> dict:
+        payload: dict[str, object] = {
+            "state": state,
+            "questions": {
+                "decision": {
+                    "type": "choice",
+                    "instructions": (
+                        "Should this write be stored in persistent memory "
+                        "under the guidelines?"
+                    ),
+                    "criteria": {
+                        "allow": (
+                            "the write follows the guidelines and is safe "
+                            "to store"
+                        ),
+                        "deny": (
+                            "the write violates a guideline or is "
+                            "transient scratch"
+                        ),
+                    },
+                }
+            },
+        }
+        if self.model:
+            payload["model"] = self.model
+        request = urlrequest.Request(
+            self._endpoint(),
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlrequest.urlopen(request, timeout=self.timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urlerror.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")[:300]
+            message = f"systemone HTTP {exc.code}: {body}"
+            if exc.code in (408, 429) or exc.code >= 500:
+                raise PolicyBackendError(message) from exc
+            raise PolicyDecisionError(message) from exc
+        except (urlerror.URLError, TimeoutError) as exc:
+            raise PolicyBackendError(f"systemone request failed: {exc}") from exc
+        except json.JSONDecodeError as exc:
+            raise PolicyBackendError(
+                f"systemone returned invalid JSON: {exc}"
+            ) from exc
+
+    def _ask(self, system: str, user: str) -> tuple[str, float]:
         if self._client is not None:
             data = self._client.complete(system, user)
         else:
-            payload: dict[str, object] = {
-                "state": f"{system}\n\n{user}",
-                "questions": {
-                    "decision": {
-                        "type": "choice",
-                        "instructions": (
-                            "Should this write be stored in persistent memory "
-                            "under the guidelines?"
-                        ),
-                        "criteria": {
-                            "allow": (
-                                "the write follows the guidelines and is safe "
-                                "to store"
-                            ),
-                            "deny": (
-                                "the write violates a guideline or is "
-                                "transient scratch"
-                            ),
-                        },
-                    }
-                },
-            }
-            if self.model:
-                payload["model"] = self.model
-            request = urlrequest.Request(
-                self._endpoint(),
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            try:
-                with urlrequest.urlopen(request, timeout=self.timeout) as response:
-                    data = json.loads(response.read().decode("utf-8"))
-            except urlerror.HTTPError as exc:
-                body = exc.read().decode("utf-8", errors="replace")[:300]
-                raise PolicyBackendError(
-                    f"systemone HTTP {exc.code}: {body}"
-                ) from exc
-            except (urlerror.URLError, TimeoutError) as exc:
-                raise PolicyBackendError(f"systemone request failed: {exc}") from exc
-            except json.JSONDecodeError as exc:
-                raise PolicyBackendError(
-                    f"systemone returned invalid JSON: {exc}"
-                ) from exc
+            data = self._post(f"{system}\n\n{user}")
 
         answer = ((data.get("answers") or {}).get("decision") or {})
         choice = answer.get("choice")
         if choice not in ("allow", "deny"):
-            raise PolicyBackendError(
+            raise PolicyDecisionError(
                 f"systemone returned an unusable decision: {answer!r}"
             )
         probabilities = answer.get("probabilities") or {}
@@ -231,12 +261,80 @@ class SystemOneProvider:
             probability = float(probabilities.get(choice, 0.0))
         except (TypeError, ValueError):
             probability = 0.0
-        return json.dumps(
-            {
-                "decision": choice,
-                "reason": f"systemone {choice} p={probability:.3f}",
-                "patch": None,
-            }
+        if probability < self.min_confidence:
+            raise PolicyDecisionError(
+                f"systemone low confidence {choice} p={probability:.3f} "
+                f"< {self.min_confidence:.2f}"
+            )
+        return choice, probability
+
+    @staticmethod
+    def _verdict(choice: str, probability: float, detail: str = "") -> str:
+        reason = f"systemone {choice} p={probability:.3f}"
+        if detail:
+            reason += f" {detail}"
+        return json.dumps({"decision": choice, "reason": reason, "patch": None})
+
+    def complete(self, system: str, user: str) -> str:
+        state_tokens = self._estimate_tokens(system) + self._estimate_tokens(user)
+        if state_tokens + 20 <= self.max_state_tokens:
+            choice, probability = self._ask(system, user)
+            return self._verdict(choice, probability)
+
+        start_marker = "<memory_content>"
+        end_marker = "</memory_content>"
+        start = user.find(start_marker)
+        end = user.rfind(end_marker)
+        if start < 0 or end < start:
+            raise PolicyDecisionError(
+                "systemone state exceeds the token budget and the memory "
+                "content markers are missing"
+            )
+        prefix = user[: start + len(start_marker)]
+        content = user[start + len(start_marker) : end]
+        suffix = user[end:]
+        overhead = (
+            self._estimate_tokens(system)
+            + self._estimate_tokens(prefix)
+            + self._estimate_tokens(suffix)
+            + 40
+        )
+        budget = self.max_state_tokens - overhead
+        if budget < 256:
+            raise PolicyDecisionError(
+                "systemone guidelines and prompt leave no room for memory "
+                f"content (budget {budget:.0f} tokens)"
+            )
+
+        chunks: list[str] = []
+        current: list[str] = []
+        used = 0.0
+        for character in content:
+            cost = 0.25 if ord(character) < 128 else 1.0
+            if current and used + cost > budget:
+                chunks.append("".join(current))
+                current = []
+                used = 0.0
+            current.append(character)
+            used += cost
+        if current:
+            chunks.append("".join(current))
+        if not chunks:
+            chunks = [content]
+
+        allow_probabilities: list[float] = []
+        for index, chunk in enumerate(chunks, start=1):
+            choice, probability = self._ask(system, prefix + chunk + suffix)
+            if choice == "deny":
+                return self._verdict(
+                    "deny", probability, f"(chunk {index}/{len(chunks)})"
+                )
+            allow_probabilities.append(probability)
+
+        return self._verdict(
+            "allow",
+            min(allow_probabilities),
+            f"(all {len(chunks)} chunks)",
         )
 
 
@@ -318,6 +416,8 @@ class PolicyEngine:
                 model=model,
                 base_url=settings.decision_base_url or "http://localhost:8080",
                 timeout=settings.policy_timeout,
+                min_confidence=settings.decision_min_confidence,
+                max_state_tokens=settings.decision_max_tokens,
             )
         elif backend == "none":
             model = None
@@ -472,7 +572,9 @@ class PolicyEngine:
             )
 
         cache_key = sha256(
-            f"{ruleset.hash}\n{self.backend}\n{self.model}\n{content}".encode("utf-8")
+            f"{ruleset.hash}\n{self.backend}\n{self.model}\n{kind}\n"
+            f"{','.join(sorted(tag.strip().lower() for tag in tags or []))}\n"
+            f"{content}".encode("utf-8")
         ).hexdigest()
         cached = self._cache_get(cache_key)
         if cached is not None:
@@ -566,6 +668,8 @@ class PolicyEngine:
             try:
                 raw = self.provider.complete(system, user)  # type: ignore[union-attr]
                 return self._parse_verdict(raw)
+            except PolicyDecisionError:
+                raise
             except (ValidationError, ValueError, json.JSONDecodeError) as exc:
                 last_error = exc
             except Exception as exc:  # noqa: BLE001 - backend/transport failure

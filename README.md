@@ -296,6 +296,8 @@ pip install 'memserv-mcp[decision-ollama]'   # uses $OLLAMA_HOST
 | `MEMSERV_DECISION_BACKEND` | `none` (or `openai`, `ollama`, `systemone`) |
 | `MEMSERV_DECISION_MODEL` | `gpt-4o-mini` / `llama3.1` / `kev4-decision-4b` |
 | `MEMSERV_DECISION_BASE_URL` | per backend (`systemone`: `http://localhost:8080`) |
+| `MEMSERV_DECISION_MIN_CONFIDENCE` | `0.55` (`systemone`) |
+| `MEMSERV_DECISION_MAX_TOKENS` | `7000` (`systemone`) |
 | `MEMSERV_POLICY_FAIL_MODE` | `open` (or `closed`) |
 | `MEMSERV_POLICY_TIMEOUT` | `10` seconds |
 | `MEMSERV_GLOBAL_RULES` | `~/.config/memserv/rules/global.md` |
@@ -315,6 +317,12 @@ The adapter sends the guidelines and memory as `state` and asks one
 `allow`/`deny` choice question; the chosen probability is kept in the reason
 (for example `systemone deny p=0.955`). Decision models score options instead
 of generating text, so this backend cannot produce `modify` patches.
+
+`MEMSERV_DECISION_MAX_TOKENS` estimates the model context and splits oversized
+memory content into chunks; a deny in any chunk wins and all chunks must allow.
+`MEMSERV_DECISION_MIN_CONFIDENCE` turns a near-tie into a backend failure, so
+the configured fail mode applies instead of acting on a coin flip. Non-retryable
+4xx responses are not retried; timeouts, 429, and 5xx still are.
 
 A backend outage with `fail_mode=open` allows the write with
 `degraded: true`; `closed` rejects it. Deterministic denies always win.
@@ -345,6 +353,8 @@ local. Use `none` or `ollama` when that matters.
 | `MEMSERV_MODEL_DIR` | `~/.cache/memserv/models` |
 | `MEMSERV_DECISION_BACKEND` | `none` (or `openai`, `ollama`, `systemone`) |
 | `MEMSERV_DECISION_BASE_URL` | per backend |
+| `MEMSERV_DECISION_MIN_CONFIDENCE` | `0.55` |
+| `MEMSERV_DECISION_MAX_TOKENS` | `7000` |
 
 ## Trust model
 

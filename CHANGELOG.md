@@ -9,6 +9,16 @@
 - `MEMSERV_DECISION_BACKEND=systemone` uses llama.cpp's native
   `/v1/systemone` decision models (allow/deny with a probability), with no new
   optional dependency.
+- `systemone` chunks memory beyond `MEMSERV_DECISION_MAX_TOKENS`, treats a
+  near-tie below `MEMSERV_DECISION_MIN_CONFIDENCE` as a backend failure, and
+  does not retry non-retryable 4xx responses.
+- Startup embedding backfill now drains every pending row in
+  `MEMSERV_EMBED_BACKFILL`-sized batches instead of stranding rows after the
+  first batch.
+
+### Fixed
+- The decision verdict cache now includes `kind` and sorted `tags`; the same
+  text evaluated with different metadata no longer reuses the wrong verdict.
 
 ## 0.1.1
 

@@ -99,7 +99,9 @@ Rules are Markdown files at `~/.config/memserv/rules/global.md` and
 - `# Guidelines` require a decision backend and resolve project-over-global.
 - Backends are `openai` (chat completions), `ollama` (`/api/chat`), or
   `systemone` (llama.cpp `/v1/systemone` typed choices). `systemone` can answer
-  allow/deny with a probability but cannot produce `modify` patches.
+  allow/deny with a probability but cannot produce `modify` patches; oversized
+  states are chunked, low confidence fails over, and 4xx responses are not
+  retried.
 - A malformed regex is logged and skipped.
 - `policy_ver` is stored per memory; `audit` re-evaluates and can tombstone or
   patch stale entries.

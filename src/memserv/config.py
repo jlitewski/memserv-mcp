@@ -62,6 +62,8 @@ class Settings:
     decision_backend: str = "none"
     decision_model: str = ""
     decision_base_url: str | None = None
+    decision_min_confidence: float = 0.55
+    decision_max_tokens: int = 7000
     global_rules: Path = Path(DEFAULT_GLOBAL_RULES).expanduser()
     policy_fail_mode: str = "open"
     policy_timeout: float = 10.0
@@ -98,6 +100,10 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         decision_backend=_env(env, "MEMSERV_DECISION_BACKEND", "none").lower(),
         decision_model=env.get("MEMSERV_DECISION_MODEL", ""),
         decision_base_url=_env_optional(env, "MEMSERV_DECISION_BASE_URL"),
+        decision_min_confidence=float(
+            _env(env, "MEMSERV_DECISION_MIN_CONFIDENCE", "0.55")
+        ),
+        decision_max_tokens=_env_int(env, "MEMSERV_DECISION_MAX_TOKENS", 7000),
         global_rules=Path(
             _env(env, "MEMSERV_GLOBAL_RULES", DEFAULT_GLOBAL_RULES)
         ).expanduser(),

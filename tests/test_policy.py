@@ -13,6 +13,7 @@ from memserv.policy import (
     OpenAIProvider,
     PolicyBackendError,
     PolicyConfigError,
+    PolicyDecisionError,
     PolicyEngine,
     SystemOneProvider,
 )
@@ -401,3 +402,133 @@ def test_openai_providers_keep_an_explicit_base_url() -> None:
         model="m", api_key=None, base_url="https://home.example/v1", client=client
     )
     assert embedding.base_url == "https://home.example/v1"
+
+
+class ChunkClient:
+    def __init__(self, answers: list[dict]) -> None:
+        self.answers = answers
+        self.calls: list[tuple[str, str]] = []
+
+    def complete(self, system: str, user: str) -> dict:
+        self.calls.append((system, user))
+        index = min(len(self.calls) - 1, len(self.answers) - 1)
+        return {"answers": {"decision": self.answers[index]}}
+
+
+def allow_answer(probability: float = 0.9) -> dict:
+    return {
+        "type": "choice",
+        "choice": "allow",
+        "probabilities": {"allow": probability, "deny": 1 - probability},
+    }
+
+
+def deny_answer(probability: float = 0.9) -> dict:
+    return {
+        "type": "choice",
+        "choice": "deny",
+        "probabilities": {"allow": 1 - probability, "deny": probability},
+    }
+
+
+def test_systemone_chunks_an_oversized_state() -> None:
+    client = ChunkClient([allow_answer(0.9)])
+    provider = SystemOneProvider(
+        model="m", client=client, max_state_tokens=400
+    )
+    content = "durable fact " * 200
+    raw = provider.complete(
+        "Guidelines: store durable facts.",
+        "kind: fact\n<memory_content>" + content + "</memory_content>",
+    )
+
+    assert len(client.calls) > 1
+    assert all(len(user) < len(content) for _, user in client.calls)
+    verdict = json.loads(raw)
+    assert verdict["decision"] == "allow"
+    assert "all" in verdict["reason"]
+    assert "chunks" in verdict["reason"]
+
+
+def test_systemone_deny_in_any_chunk_wins() -> None:
+    client = ChunkClient([allow_answer(0.9), deny_answer(0.8)])
+    provider = SystemOneProvider(
+        model="m", client=client, max_state_tokens=400
+    )
+    raw = provider.complete(
+        "Guidelines: store durable facts.",
+        "kind: fact\n<memory_content>" + ("durable fact " * 200) + "</memory_content>",
+    )
+
+    verdict = json.loads(raw)
+    assert verdict["decision"] == "deny"
+    assert "chunk 2" in verdict["reason"]
+
+
+def test_systemone_low_confidence_is_a_backend_error() -> None:
+    provider = SystemOneProvider(
+        model="m",
+        client=SystemOneClient(
+            {
+                "type": "choice",
+                "choice": "allow",
+                "probabilities": {"allow": 0.51, "deny": 0.49},
+            }
+        ),
+        min_confidence=0.55,
+    )
+    with pytest.raises(PolicyDecisionError, match="low confidence"):
+        provider.complete("system", "user")
+
+
+def test_policy_does_not_retry_a_non_retryable_decision_error(
+    tmp_path: Path,
+) -> None:
+    class FailingProvider:
+        name = "systemone"
+        model = "model"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, system: str, user: str) -> str:
+            self.calls += 1
+            raise PolicyDecisionError("bad request")
+
+    rules_path = tmp_path / "rules.md"
+    rules_path.write_text(GUIDELINES, encoding="utf-8")
+    provider = FailingProvider()
+    engine = PolicyEngine(
+        rules_loader=RulesLoader(rules_path, None),
+        backend="systemone",
+        model=provider.model,
+        provider=provider,
+        fail_mode="open",
+    )
+
+    outcome = engine.evaluate(content="temporary debug output")
+    assert provider.calls == 1
+    assert outcome.decision == "allow"
+    assert outcome.degraded is True
+    assert "bad request" in (outcome.reason or "")
+
+
+def test_decision_cache_separates_kind_and_tags(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            {"decision": "allow", "reason": "fact", "patch": None},
+            {"decision": "deny", "reason": "preference", "patch": None},
+        ]
+    )
+    engine = make_engine(tmp_path, global_text=GUIDELINES, provider=provider)
+
+    first = engine.evaluate(content="same content", kind="fact", tags=["a"])
+    second = engine.evaluate(
+        content="same content", kind="preference", tags=["a", "b"]
+    )
+    third = engine.evaluate(content="same content", kind="fact", tags=["a"])
+
+    assert provider.calls == 2
+    assert first.decision == "allow" and first.source == "llm"
+    assert second.decision == "deny" and second.source == "llm"
+    assert third.decision == "allow" and third.source == "cache"
