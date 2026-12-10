@@ -597,3 +597,69 @@ def test_systemone_confident_deny_wins_over_earlier_uncertainty() -> None:
     verdict = json.loads(raw)
     assert verdict["decision"] == "deny"
     assert "chunk 2" in verdict["reason"]
+
+
+def test_systemone_endpoint_accepts_a_fully_qualified_url() -> None:
+    assert (
+        SystemOneProvider(model="m", base_url="https://h/v1/systemone")._endpoint()
+        == "https://h/v1/systemone"
+    )
+    assert (
+        SystemOneProvider(model="m", base_url="https://h/v1/")._endpoint()
+        == "https://h/v1/systemone"
+    )
+
+
+def test_systemone_rejects_malformed_payloads() -> None:
+    class BadClient:
+        def __init__(self, payload: object) -> None:
+            self.payload = payload
+
+        def complete(self, system: str, user: str) -> object:
+            return self.payload
+
+    for payload in ([], {"answers": []}, {"answers": {"decision": "allow"}}):
+        provider = SystemOneProvider(model="m", client=BadClient(payload))
+        with pytest.raises(PolicyDecisionError, match="unusable"):
+            provider.complete("system", "user")
+
+
+def test_systemone_rejects_non_finite_probabilities() -> None:
+    provider = SystemOneProvider(
+        model="m",
+        client=SystemOneClient(
+            {
+                "type": "choice",
+                "choice": "allow",
+                "probabilities": {"allow": float("nan"), "deny": 1.0},
+            }
+        ),
+    )
+    with pytest.raises(PolicyDecisionError, match="unusable probability"):
+        provider.complete("system", "user")
+
+
+def test_official_host_is_detected_by_hostname(monkeypatch) -> None:
+    import sys
+    import types
+
+    fake_openai = types.ModuleType("openai")
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs) -> None:
+            self.kwargs = kwargs
+
+    fake_openai.OpenAI = FakeOpenAI
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+    with pytest.raises(PolicyConfigError, match="official OpenAI"):
+        OpenAIProvider(model="m", api_key=None)
+    with pytest.raises(PolicyConfigError, match="official OpenAI"):
+        OpenAIProvider(
+            model="m", api_key=None, base_url="https://API.OPENAI.COM/v1"
+        )
+
+    custom = OpenAIProvider(
+        model="m", api_key=None, base_url="https://evil.example/api.openai.com"
+    )
+    assert custom._client.kwargs["api_key"] == "not-needed"

@@ -505,3 +505,49 @@ def test_openai_embedding_provider_allows_keyless_custom_endpoint(
 
     with pytest.raises(EmbeddingConfigError, match="official OpenAI"):
         OpenAIEmbeddingProvider(model="m", api_key=None)
+
+
+def test_openai_dimensions_only_for_supported_models() -> None:
+    from memserv.config import Settings
+    from memserv.embed import _openai_api_dimensions
+
+    assert (
+        _openai_api_dimensions(
+            Settings(
+                embed_model="text-embedding-ada-002",
+                embed_dim=1536,
+            )
+        )
+        is None
+    )
+    assert (
+        _openai_api_dimensions(
+            Settings(
+                embed_model="TEXT-EMBEDDING-3-SMALL",
+                embed_dim=1024,
+                embed_base_url="https://API.OPENAI.COM/v1",
+            )
+        )
+        == 1024
+    )
+
+
+def test_openai_embedding_requires_a_key_for_the_official_host(
+    monkeypatch,
+) -> None:
+    import sys
+    import types
+
+    fake_openai = types.ModuleType("openai")
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs) -> None:
+            self.kwargs = kwargs
+
+    fake_openai.OpenAI = FakeOpenAI
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+    with pytest.raises(EmbeddingConfigError, match="official OpenAI"):
+        OpenAIEmbeddingProvider(
+            model="m", api_key=None, base_url="https://api.openai.com/v1"
+        )

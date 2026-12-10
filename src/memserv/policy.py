@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 from collections import OrderedDict
 from hashlib import sha256
@@ -20,7 +21,7 @@ from urllib import request as urlrequest
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from .config import Settings
+from .config import Settings, is_official_openai
 from .models import Kind, Patch, PolicyOutcome
 from .rules import INJECTION_PATTERNS, Ruleset, RulesLoader
 
@@ -67,7 +68,7 @@ class OpenAIProvider:
         client: object | None = None,
     ) -> None:
         if client is None:
-            if not api_key and not base_url:
+            if not api_key and is_official_openai(base_url):
                 raise PolicyConfigError(
                     "OPENAI_API_KEY is required for the official OpenAI "
                     "endpoint; set MEMSERV_DECISION_BASE_URL for a keyless "
@@ -197,6 +198,8 @@ class SystemOneProvider:
         self._client = client
 
     def _endpoint(self) -> str:
+        if self.base_url.endswith("/systemone"):
+            return self.base_url
         if self.base_url.endswith("/v1"):
             return f"{self.base_url}/systemone"
         return f"{self.base_url}/v1/systemone"
@@ -260,17 +263,36 @@ class SystemOneProvider:
         else:
             data = self._post(f"{system}\n\n{user}")
 
-        answer = ((data.get("answers") or {}).get("decision") or {})
-        choice = answer.get("choice")
+        if not isinstance(data, dict):
+            raise PolicyDecisionError(
+                "systemone returned an unusable payload: "
+                f"{type(data).__name__}"
+            )
+        answers = data.get("answers")
+        decision = answers.get("decision") if isinstance(answers, dict) else None
+        if not isinstance(decision, dict):
+            raise PolicyDecisionError(
+                f"systemone returned an unusable decision object: {data!r}"[:300]
+            )
+        choice = decision.get("choice")
         if choice not in ("allow", "deny"):
             raise PolicyDecisionError(
-                f"systemone returned an unusable decision: {answer!r}"
+                f"systemone returned an unusable decision: {decision!r}"[:300]
             )
-        probabilities = answer.get("probabilities") or {}
+        probabilities = decision.get("probabilities") or {}
+        if not isinstance(probabilities, dict):
+            raise PolicyDecisionError(
+                f"systemone returned unusable probabilities: {probabilities!r}"
+            )
         try:
             probability = float(probabilities.get(choice, 0.0))
         except (TypeError, ValueError):
             probability = 0.0
+        if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
+            raise PolicyDecisionError(
+                f"systemone returned an unusable probability for "
+                f"{choice}: {probability}"
+            )
         return choice, probability
 
     def _require_confidence(self, choice: str, probability: float) -> None:

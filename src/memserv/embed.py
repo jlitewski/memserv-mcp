@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Iterator, Protocol, Sequence
 
 from . import db, vector
-from .config import Settings
+from .config import Settings, is_official_openai
 from .models import ReindexResult
 
 logger = logging.getLogger("memserv.embed")
@@ -41,14 +41,16 @@ def _embed_text(text: str) -> str:
 
 
 def _openai_api_dimensions(settings: Settings) -> int | None:
-    """Only send the OpenAI ``dimensions`` field to the official endpoint.
+    """Only send the OpenAI ``dimensions`` field where it is documented.
 
-    MEMSERV_EMBED_DIM is primarily the local vector width. Custom
-    OpenAI-compatible servers often reject an unknown ``dimensions`` field, so
-    it is not forwarded to them.
+    MEMSERV_EMBED_DIM is primarily the local vector width. The field is sent
+    only to the official endpoint for the ``text-embedding-3`` family; custom
+    servers and other official models are left to their native dimension.
     """
-    base_url = settings.embed_base_url
-    if base_url and "api.openai.com" not in base_url:
+    if not is_official_openai(settings.embed_base_url):
+        return None
+    model = (settings.embed_model or DEFAULT_OPENAI_MODEL).lower()
+    if not model.startswith("text-embedding-3"):
         return None
     return settings.embed_dim
 
@@ -134,7 +136,7 @@ class OpenAIEmbeddingProvider:
         client: object | None = None,
     ) -> None:
         if client is None:
-            if not api_key and not base_url:
+            if not api_key and is_official_openai(base_url):
                 raise EmbeddingConfigError(
                     "OPENAI_API_KEY is required for the official OpenAI "
                     "endpoint; set MEMSERV_EMBED_BASE_URL for a keyless "
