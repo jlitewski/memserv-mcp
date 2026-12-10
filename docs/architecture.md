@@ -92,7 +92,8 @@ writes evaluate policies first and commit all-or-nothing when `atomic=true`.
 
 ## Policy
 
-Rules are Markdown files at `~/.config/memserv/rules/global.md` and
+Rules are Markdown files in the platform config directory (for example
+`~/.config/memserv/rules/global.md` on Linux) and
 `<project>/.memserv/rules.md`.
 
 - `# Deny` bullets are regexes; built-in secret patterns always apply.

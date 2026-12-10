@@ -11,14 +11,21 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_DB = "~/.local/share/memserv/memory.db"
-DEFAULT_GLOBAL_RULES = "~/.config/memserv/rules/global.md"
-DEFAULT_MODEL_DIR = "~/.cache/memserv/models"
+from .paths import (
+    default_db_path,
+    default_global_rules_path,
+    default_model_dir,
+)
 
 
 def _env(environ: dict[str, str], key: str, default: str) -> str:
     value = environ.get(key, default)
     return value if value != "" else default
+
+
+def _env_path(environ: dict[str, str], key: str, default: Path) -> Path:
+    value = environ.get(key, "")
+    return Path(value).expanduser() if value else default
 
 
 def _env_int(environ: dict[str, str], key: str, default: int) -> int:
@@ -60,7 +67,7 @@ def is_official_openai(base_url: str | None) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Settings:
-    db_path: Path = Path(DEFAULT_DB).expanduser()
+    db_path: Path = field(default_factory=default_db_path)
     project_root: Path | None = None
     embed_backend: str = "none"
     embed_model: str = ""
@@ -68,13 +75,13 @@ class Settings:
     embed_dim: int | None = None
     embed_ephemeral: bool = False
     embed_backfill: int = 200
-    model_dir: Path = Path(DEFAULT_MODEL_DIR).expanduser()
+    model_dir: Path = field(default_factory=default_model_dir)
     decision_backend: str = "none"
     decision_model: str = ""
     decision_base_url: str | None = None
     decision_min_confidence: float = 0.55
     decision_max_tokens: int = 7000
-    global_rules: Path = Path(DEFAULT_GLOBAL_RULES).expanduser()
+    global_rules: Path = field(default_factory=default_global_rules_path)
     policy_fail_mode: str = "open"
     policy_timeout: float = 10.0
     ollama_host: str = "http://localhost:11434"
@@ -117,7 +124,7 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         raise ValueError("MEMSERV_POLICY_TIMEOUT must be positive")
 
     return Settings(
-        db_path=Path(_env(env, "MEMSERV_DB", DEFAULT_DB)).expanduser(),
+        db_path=_env_path(env, "MEMSERV_DB", default_db_path(env=env)),
         project_root=project_root,
         embed_backend=_env(env, "MEMSERV_EMBED_BACKEND", "none").lower(),
         embed_model=env.get("MEMSERV_EMBED_MODEL", ""),
@@ -128,14 +135,14 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
             not in ("0", "", "false", "no")
         ),
         embed_backfill=_env_int(env, "MEMSERV_EMBED_BACKFILL", 200),
-        model_dir=Path(_env(env, "MEMSERV_MODEL_DIR", DEFAULT_MODEL_DIR)).expanduser(),
+        model_dir=_env_path(env, "MEMSERV_MODEL_DIR", default_model_dir(env=env)),
         decision_backend=_env(env, "MEMSERV_DECISION_BACKEND", "none").lower(),
         decision_model=env.get("MEMSERV_DECISION_MODEL", ""),
         decision_base_url=_env_optional(env, "MEMSERV_DECISION_BASE_URL"),
         decision_max_tokens=_env_int(env, "MEMSERV_DECISION_MAX_TOKENS", 7000),
-        global_rules=Path(
-            _env(env, "MEMSERV_GLOBAL_RULES", DEFAULT_GLOBAL_RULES)
-        ).expanduser(),
+        global_rules=_env_path(
+            env, "MEMSERV_GLOBAL_RULES", default_global_rules_path(env=env)
+        ),
         policy_fail_mode=_env(env, "MEMSERV_POLICY_FAIL_MODE", "open").lower(),
         policy_timeout=policy_timeout,
         decision_min_confidence=decision_min_confidence,

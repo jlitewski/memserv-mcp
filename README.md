@@ -59,6 +59,10 @@ working directory for `.git`, `pyproject.toml`, `package.json`, or
 `.memserv.toml`. A shared `global` namespace holds cross-project facts. Set
 `MEMSERV_PROJECT_ROOT` to override detection.
 
+The database defaults to the platform user data directory, so every project
+that does not override `MEMSERV_DB` shares one database and therefore the same
+`global` namespace. See [Configuration](#configuration) for the platform paths.
+
 ## Tools
 
 | Tool | Purpose |
@@ -267,7 +271,8 @@ revise and retry.
 
 Rules live in two read-only Markdown files:
 
-- `~/.config/memserv/rules/global.md`
+- the platform config directory, for example
+  `~/.config/memserv/rules/global.md` on Linux
 - `<project>/.memserv/rules.md`
 
 ```markdown
@@ -303,7 +308,7 @@ pip install 'memserv-mcp[decision-ollama]'   # uses $OLLAMA_HOST
 | `MEMSERV_DECISION_MAX_TOKENS` | `7000` (`systemone`) |
 | `MEMSERV_POLICY_FAIL_MODE` | `open` (or `closed`) |
 | `MEMSERV_POLICY_TIMEOUT` | `10` seconds |
-| `MEMSERV_GLOBAL_RULES` | `~/.config/memserv/rules/global.md` |
+| `MEMSERV_GLOBAL_RULES` | platform config dir |
 | `OLLAMA_HOST` | `http://localhost:11434` |
 
 `openai` also accepts `MEMSERV_DECISION_BASE_URL` for any OpenAI-compatible
@@ -342,9 +347,20 @@ local. Use `none` or `ollama` when that matters.
 
 ## Configuration
 
+Default locations follow each platform's conventions. `MEMSERV_DB`,
+`MEMSERV_GLOBAL_RULES`, and `MEMSERV_MODEL_DIR` override them.
+
+| Purpose | Linux/BSD | macOS | Windows |
+|---|---|---|---|
+| Database | `$XDG_DATA_HOME/memserv/memory.db` or `~/.local/share/memserv/memory.db` | `~/Library/Application Support/memserv/memory.db` | `%LOCALAPPDATA%\memserv\memory.db` |
+| Global rules | `$XDG_CONFIG_HOME/memserv/rules/global.md` or `~/.config/memserv/rules/global.md` | `~/Library/Application Support/memserv/rules/global.md` | `%APPDATA%\memserv\rules\global.md` |
+| Models | `$XDG_CACHE_HOME/memserv/models` or `~/.cache/memserv/models` | `~/Library/Caches/memserv/models` | `%LOCALAPPDATA%\memserv\Cache\models` |
+
+Relative XDG values are ignored, as the XDG specification requires.
+
 | Variable | Default |
 |---|---|
-| `MEMSERV_DB` | `~/.local/share/memserv/memory.db` |
+| `MEMSERV_DB` | platform data dir |
 | `MEMSERV_PROJECT_ROOT` | auto-detected |
 | `MEMSERV_MAX_CONTENT_BYTES` | `65536` |
 | `MEMSERV_MAX_ROWS_PER_NS` | `0` (unlimited) |
@@ -354,7 +370,7 @@ local. Use `none` or `ollama` when that matters.
 | `MEMSERV_EMBED_DIM` | probed |
 | `MEMSERV_EMBED_EPHEMERAL` | `0` |
 | `MEMSERV_EMBED_BACKFILL` | `200` |
-| `MEMSERV_MODEL_DIR` | `~/.cache/memserv/models` |
+| `MEMSERV_MODEL_DIR` | platform cache dir |
 | `MEMSERV_DECISION_BACKEND` | `none` (or `openai`, `ollama`, `systemone`) |
 | `MEMSERV_DECISION_BASE_URL` | per backend |
 | `MEMSERV_DECISION_MIN_CONFIDENCE` | `0.55` |

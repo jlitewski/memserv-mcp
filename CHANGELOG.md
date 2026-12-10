@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Default database, global rules, and model paths now follow platform
+  conventions: XDG directories on Linux/BSD, `Application Support` and
+  `Caches` on macOS, and `LocalAppData`/`AppData` on Windows. `MEMSERV_DB`,
+  `MEMSERV_GLOBAL_RULES`, and `MEMSERV_MODEL_DIR` still override them.
+
 ## 0.1.2
 
 ### Added
