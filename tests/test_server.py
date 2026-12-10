@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+import memserv
 from memserv.repo import Repository
 from memserv.server import build_server
 
@@ -219,7 +220,9 @@ def test_tool_json_serializable(repo: Repository) -> None:
     server = build_server(repo)
     asyncio.run(server.call_tool("memorize", {"content": "serializable fact"}))
     result = asyncio.run(server.call_tool("stats", {}))
-    assert json.loads(json.dumps(result.structured_content))["version"] == "0.1.2"
+    assert json.loads(json.dumps(result.structured_content))["version"] == (
+        memserv.__version__
+    )
 
 
 def test_policy_tools_and_rules_resource(repo: Repository) -> None:

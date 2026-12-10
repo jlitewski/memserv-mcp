@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import memserv
 from memserv.models import MemorizeItem
 from memserv.repo import Repository
 
@@ -296,7 +297,7 @@ def test_stats(repo: Repository) -> None:
     repo.forget_uid(repo.recall("one").memories[0].uid)
 
     stats = repo.stats()
-    assert stats.version == "0.1.2"
+    assert stats.version == memserv.__version__
     assert stats.schema_version == 2
     assert stats.live == 1
     assert stats.tombstoned == 1

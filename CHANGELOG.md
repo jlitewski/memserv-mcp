@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
 
 ### Changed
 - Default database, global rules, and model paths now follow platform
   conventions: XDG directories on Linux/BSD, `Application Support` and
   `Caches` on macOS, and `LocalAppData`/`AppData` on Windows. `MEMSERV_DB`,
-  `MEMSERV_GLOBAL_RULES`, and `MEMSERV_MODEL_DIR` still override them.
+  `MEMSERV_GLOBAL_RULES`, and `MEMSERV_MODEL_DIR` still override them. On
+  macOS and Windows this changes the default location; set those variables to
+  keep the previous `~/.local/share`, `~/.config`, and `~/.cache` paths.
 - Guideline denials now report `Failed rule <n>: <text>`, numbered 1-based in
   global-then-project order. `systemone` scores the overall decision plus one
   question per guideline in the same request; chat backends return
