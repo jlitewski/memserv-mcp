@@ -85,6 +85,37 @@ def test_denied_write_is_a_normal_result(tmp_path: Path) -> None:
         repo.close()
 
 
+def test_guideline_verdicts_gate_storage(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    provider = FakeProvider(
+        [
+            {"decision": "allow", "reason": "durable fact", "patch": None},
+            {"decision": "deny", "reason": "transient output", "patch": None},
+        ]
+    )
+    repo, _, _ = policy_repo(
+        tmp_path,
+        project,
+        global_text="# Guidelines\n- Never store transient output.\n",
+        provider=provider,
+    )
+    try:
+        allowed = write(repo, "Deployments target fly.io in the sjc region.")
+        rejected = write(repo, "just ran ls and saw 12 files")
+
+        assert allowed.stored is True
+        assert allowed.decision == "allow"
+        assert rejected.stored is False
+        assert rejected.decision == "deny"
+        assert rejected.reason == "transient output"
+        assert repo.stats().live == 1
+        assert repo.recall("Deployments").count == 1
+        assert repo.recall("files").count == 0
+    finally:
+        repo.close()
+
+
 def test_modify_patch_is_applied_and_recorded(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()

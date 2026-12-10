@@ -154,6 +154,26 @@ def test_llm_allow_deny_and_modify(tmp_path: Path) -> None:
     assert provider.calls == 3
 
 
+def test_prompt_lists_project_guidance_after_global(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [{"decision": "allow", "reason": "durable fact", "patch": None}]
+    )
+    engine = make_engine(
+        tmp_path,
+        global_text=GUIDELINES,
+        project_text="# Guidelines\n- Project-specific durable facts.\n",
+        provider=provider,
+    )
+
+    outcome = engine.evaluate(content="a durable project fact")
+
+    assert outcome.decision == "allow"
+    assert provider.last_system.index("Project-specific durable facts") > (
+        provider.last_system.index("Never store transient debugging output")
+    )
+    assert "project-specific rules override global rules" in provider.last_system
+
+
 def test_invalid_json_is_retried(tmp_path: Path) -> None:
     provider = FakeProvider(
         ["not json", {"decision": "allow", "reason": "fine", "patch": None}]
