@@ -154,3 +154,21 @@ def test_doctor_cli_prints_json(
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
     assert payload["checks"]
+
+
+def test_doctor_fails_a_malformed_base_url(tmp_path: Path, project: Path) -> None:
+    result = run_doctor(
+        settings(
+            tmp_path,
+            project,
+            embed_base_url="not-a-url",
+            decision_base_url="ftp://example",
+        )
+    )
+
+    assert result.ok is False
+    detail = next(
+        check.detail for check in result.checks if check.name == "config"
+    )
+    assert "MEMSERV_EMBED_BASE_URL" in detail
+    assert "MEMSERV_DECISION_BASE_URL" in detail

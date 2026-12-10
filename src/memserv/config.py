@@ -48,6 +48,16 @@ def display_url(value: str | None) -> str | None:
     return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
 
 
+def is_official_openai(base_url: str | None) -> bool:
+    """Whether an endpoint is the official OpenAI host (or no host was set)."""
+    if not base_url:
+        return True
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(base_url).hostname or "").lower()
+    return host == "api.openai.com" or host.endswith(".api.openai.com")
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     db_path: Path = Path(DEFAULT_DB).expanduser()
@@ -84,6 +94,28 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
     embed_dim_raw = env.get("MEMSERV_EMBED_DIM", "")
     embed_dim = int(embed_dim_raw) if embed_dim_raw else None
 
+    decision_min_confidence_raw = _env(
+        env, "MEMSERV_DECISION_MIN_CONFIDENCE", "0.55"
+    )
+    try:
+        decision_min_confidence = float(decision_min_confidence_raw)
+    except ValueError as exc:
+        raise ValueError(
+            "MEMSERV_DECISION_MIN_CONFIDENCE must be a number"
+        ) from exc
+    if not 0.0 <= decision_min_confidence <= 1.0:
+        raise ValueError(
+            "MEMSERV_DECISION_MIN_CONFIDENCE must be between 0 and 1"
+        )
+
+    policy_timeout_raw = env.get("MEMSERV_POLICY_TIMEOUT", "") or "10"
+    try:
+        policy_timeout = float(policy_timeout_raw)
+    except ValueError as exc:
+        raise ValueError("MEMSERV_POLICY_TIMEOUT must be a number") from exc
+    if policy_timeout <= 0:
+        raise ValueError("MEMSERV_POLICY_TIMEOUT must be positive")
+
     return Settings(
         db_path=Path(_env(env, "MEMSERV_DB", DEFAULT_DB)).expanduser(),
         project_root=project_root,
@@ -100,15 +132,13 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         decision_backend=_env(env, "MEMSERV_DECISION_BACKEND", "none").lower(),
         decision_model=env.get("MEMSERV_DECISION_MODEL", ""),
         decision_base_url=_env_optional(env, "MEMSERV_DECISION_BASE_URL"),
-        decision_min_confidence=float(
-            _env(env, "MEMSERV_DECISION_MIN_CONFIDENCE", "0.55")
-        ),
         decision_max_tokens=_env_int(env, "MEMSERV_DECISION_MAX_TOKENS", 7000),
         global_rules=Path(
             _env(env, "MEMSERV_GLOBAL_RULES", DEFAULT_GLOBAL_RULES)
         ).expanduser(),
         policy_fail_mode=_env(env, "MEMSERV_POLICY_FAIL_MODE", "open").lower(),
-        policy_timeout=float(env.get("MEMSERV_POLICY_TIMEOUT", "10") or 10),
+        policy_timeout=policy_timeout,
+        decision_min_confidence=decision_min_confidence,
         ollama_host=_env(env, "OLLAMA_HOST", "http://localhost:11434"),
         max_content_bytes=_env_int(env, "MEMSERV_MAX_CONTENT_BYTES", 65536),
         max_rows_per_ns=_env_int(env, "MEMSERV_MAX_ROWS_PER_NS", 0),

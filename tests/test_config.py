@@ -46,3 +46,16 @@ def test_custom_embedding_endpoint_does_not_forward_dimensions() -> None:
     assert _openai_api_dimensions(custom) is None
     assert _openai_api_dimensions(official) == 1024
     assert _openai_api_dimensions(local) == 1024
+
+
+def test_load_settings_rejects_bad_decision_settings() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="MEMSERV_DECISION_MIN_CONFIDENCE"):
+        load_settings({"MEMSERV_DECISION_MIN_CONFIDENCE": "2"})
+    with pytest.raises(ValueError, match="must be a number"):
+        load_settings({"MEMSERV_DECISION_MIN_CONFIDENCE": "abc"})
+    with pytest.raises(ValueError, match="MEMSERV_POLICY_TIMEOUT"):
+        load_settings({"MEMSERV_POLICY_TIMEOUT": "0"})
+    with pytest.raises(ValueError, match="must be a number"):
+        load_settings({"MEMSERV_POLICY_TIMEOUT": "soon"})

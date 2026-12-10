@@ -13,6 +13,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -82,6 +83,19 @@ def run_doctor(
         problems.append("MEMSERV_MAX_CONTENT_BYTES must be positive")
     if settings.max_rows_per_ns < 0:
         problems.append("MEMSERV_MAX_ROWS_PER_NS must be zero or positive")
+    if settings.policy_timeout <= 0:
+        problems.append("MEMSERV_POLICY_TIMEOUT must be positive")
+    if not 0.0 <= settings.decision_min_confidence <= 1.0:
+        problems.append("MEMSERV_DECISION_MIN_CONFIDENCE must be between 0 and 1")
+    for label, value in (
+        ("MEMSERV_EMBED_BASE_URL", settings.embed_base_url),
+        ("MEMSERV_DECISION_BASE_URL", settings.decision_base_url),
+    ):
+        if not value:
+            continue
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            problems.append(f"{label} is not a valid http(s) URL: {value}")
     add(
         "config",
         "fail" if problems else "ok",
