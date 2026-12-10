@@ -291,6 +291,19 @@ calls sent to an optional decision model; without a backend they are inert and
 global guidance and wins on conflict. Malformed regexes are skipped with a
 warning rather than crashing the server.
 
+When a guideline denial comes from the decision model, the reason names the
+rule that failed:
+
+```text
+Failed rule 5: The text must not contain hyperlinks
+```
+
+Rule numbers are 1-based in global-then-project order. The `systemone` backend
+asks the overall decision plus one question per guideline in the same request,
+so it can attribute the failure; project-over-global precedence still comes
+from the overall decision. Chat backends return `failed_rules` in their JSON
+verdict.
+
 Optional decision backends:
 
 ```bash

@@ -98,6 +98,10 @@ Rules are Markdown files in the platform config directory (for example
 
 - `# Deny` bullets are regexes; built-in secret patterns always apply.
 - `# Guidelines` require a decision backend and resolve project-over-global.
+- A guideline denial reports `Failed rule <n>: <text>`, numbered 1-based in
+  global-then-project order. `systemone` scores the overall decision plus one
+  question per guideline in the same request; chat backends return
+  `failed_rules` in their JSON verdict.
 - Backends are `openai` (chat completions), `ollama` (`/api/chat`), or
   `systemone` (llama.cpp `/v1/systemone` typed choices). `systemone` can answer
   allow/deny with a probability but cannot produce `modify` patches; oversized

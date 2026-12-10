@@ -344,6 +344,20 @@ class SystemOneClient:
         return {"answers": {"decision": self.answer}}
 
 
+class SystemOneQuestionsClient:
+    def __init__(self, answers: dict[str, dict]) -> None:
+        self.answers = answers
+        self.state = ""
+        self.questions: dict[str, object] = {}
+
+    def complete_questions(
+        self, state: str, questions: dict[str, object]
+    ) -> dict:
+        self.state = state
+        self.questions = questions
+        return {"answers": self.answers}
+
+
 def test_systemone_provider_maps_a_choice_to_a_verdict() -> None:
     client = SystemOneClient(
         {
@@ -407,6 +421,157 @@ def test_systemone_backend_answers_guidelines(tmp_path: Path) -> None:
     assert outcome.source == "llm"
     assert outcome.backend == "systemone"
     assert "systemone deny" in (outcome.reason or "")
+
+
+def test_systemone_names_the_failed_rule(tmp_path: Path) -> None:
+    rules_path = tmp_path / "rules.md"
+    rules_path.write_text(
+        "# Guidelines\n"
+        "- The text must be ASCII\n"
+        "- The text must be in English\n"
+        "- The text must not contain hyperlinks\n",
+        encoding="utf-8",
+    )
+    client = SystemOneQuestionsClient(
+        {
+            "decision": {
+                "type": "choice",
+                "choice": "deny",
+                "probabilities": {"allow": 0.02, "deny": 0.98},
+            },
+            "rule_1": {
+                "type": "choice",
+                "choice": "allow",
+                "probabilities": {"allow": 0.91, "deny": 0.09},
+            },
+            "rule_2": {
+                "type": "choice",
+                "choice": "allow",
+                "probabilities": {"allow": 0.88, "deny": 0.12},
+            },
+            "rule_3": {
+                "type": "choice",
+                "choice": "deny",
+                "probabilities": {"allow": 0.03, "deny": 0.97},
+            },
+        }
+    )
+    provider = SystemOneProvider(model="kev4-decision-4b", client=client)
+    engine = PolicyEngine(
+        rules_loader=RulesLoader(rules_path, None),
+        backend="systemone",
+        model=provider.model,
+        provider=provider,
+        fail_mode="open",
+    )
+
+    outcome = engine.evaluate(content="http://somefunnycats.com")
+
+    assert outcome.decision == "deny"
+    assert outcome.reason == (
+        "Failed rule 3: The text must not contain hyperlinks"
+    )
+    assert "rule_1" in client.questions
+    assert "rule_3" in client.questions
+
+
+def test_systemone_overall_allow_wins_over_a_rule_score(
+    tmp_path: Path,
+) -> None:
+    rules_path = tmp_path / "rules.md"
+    rules_path.write_text(
+        "# Guidelines\n"
+        "- Never store shell commands.\n"
+        "- The project's canonical test command is durable.\n",
+        encoding="utf-8",
+    )
+    client = SystemOneQuestionsClient(
+        {
+            "decision": {
+                "type": "choice",
+                "choice": "allow",
+                "probabilities": {"allow": 0.88, "deny": 0.12},
+            },
+            "rule_1": {
+                "type": "choice",
+                "choice": "deny",
+                "probabilities": {"allow": 0.2, "deny": 0.8},
+            },
+            "rule_2": {
+                "type": "choice",
+                "choice": "allow",
+                "probabilities": {"allow": 0.9, "deny": 0.1},
+            },
+        }
+    )
+    provider = SystemOneProvider(model="kev4-decision-4b", client=client)
+    engine = PolicyEngine(
+        rules_loader=RulesLoader(rules_path, None),
+        backend="systemone",
+        model=provider.model,
+        provider=provider,
+        fail_mode="open",
+    )
+
+    outcome = engine.evaluate(content="The canonical test command is pytest -q")
+
+    assert outcome.decision == "allow"
+    assert "systemone allow" in (outcome.reason or "")
+
+
+def test_chat_verdict_names_the_failed_rule(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            {
+                "decision": "deny",
+                "reason": "not durable",
+                "failed_rules": [2],
+                "patch": None,
+            }
+        ]
+    )
+    engine = make_engine(
+        tmp_path,
+        global_text=(
+            "# Guidelines\n"
+            "- The text must be ASCII\n"
+            "- The text must not contain hyperlinks\n"
+        ),
+        provider=provider,
+    )
+
+    outcome = engine.evaluate(content="http://somefunnycats.com")
+
+    assert outcome.decision == "deny"
+    assert outcome.reason == "Failed rule 2: The text must not contain hyperlinks"
+
+
+def test_failed_rule_numbers_are_validated_and_lowest_wins(
+    tmp_path: Path,
+) -> None:
+    provider = FakeProvider(
+        [
+            {
+                "decision": "deny",
+                "reason": "not durable",
+                "failed_rules": [5, 2, 1],
+                "patch": None,
+            }
+        ]
+    )
+    engine = make_engine(
+        tmp_path,
+        global_text=(
+            "# Guidelines\n"
+            "- The text must be ASCII\n"
+            "- The text must be in English\n"
+        ),
+        provider=provider,
+    )
+
+    outcome = engine.evaluate(content="hello")
+
+    assert outcome.reason == "Failed rule 1: The text must be ASCII"
 
 
 def test_openai_providers_keep_an_explicit_base_url() -> None:

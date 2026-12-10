@@ -7,6 +7,10 @@
   conventions: XDG directories on Linux/BSD, `Application Support` and
   `Caches` on macOS, and `LocalAppData`/`AppData` on Windows. `MEMSERV_DB`,
   `MEMSERV_GLOBAL_RULES`, and `MEMSERV_MODEL_DIR` still override them.
+- Guideline denials now report `Failed rule <n>: <text>`, numbered 1-based in
+  global-then-project order. `systemone` scores the overall decision plus one
+  question per guideline in the same request; chat backends return
+  `failed_rules` in their JSON verdict.
 
 ## 0.1.2
 
